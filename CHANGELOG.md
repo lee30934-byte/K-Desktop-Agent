@@ -1,3 +1,10 @@
+## [0.7.93] - 2026-12-03
+
+### Fixed
+- Telegram "/" command list was not registered in 0.7.92: the app's Telegram method allowlist rejected setMyCommands. setMyCommands and setChatMenuButton are now allowed; webhook and logout methods stay blocked (Rust unit test).
+- Phone voice call played the AI voice twice on iPhone: the silent decode element relied on volume=0, which iOS Safari ignores, so the raw stream played alongside the processed output. It is now muted.
+- Phone voice call could not reconnect after hanging up: when the phone switched apps or locked, the stop request never reached the PC and the old call blocked new ones for up to 10 minutes. Stop now goes straight to the voice engine, a new call from the same phone ends its previous call, and a call from another link takes over only if the old one stopped polling for 10 seconds (mobile-host tests 20/20).
+
 ## [0.7.92] - 2026-12-03
 
 ### Added

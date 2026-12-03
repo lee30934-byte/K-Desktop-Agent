@@ -54,6 +54,8 @@ export class VoiceOutput {
     if (this.sourcePlayback) { this.sourcePlayback.pause(); this.sourcePlayback.srcObject = null; }
     this.source?.disconnect();
     const playback = this.sourcePlayback = new Audio();
+    // v0.7.93 — iOS Safari 는 volume 을 무시(항상 1)해서 원음이 처리된 출력과 겹쳐 두 번 들렸다. muted 는 iOS 에서도 적용된다.
+    playback.muted = true;
     playback.volume = 0;
     playback.srcObject = stream;
     this.source = this.context.createMediaStreamSource(stream);

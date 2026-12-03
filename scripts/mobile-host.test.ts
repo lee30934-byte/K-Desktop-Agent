@@ -131,6 +131,31 @@ test('mobile host: actual HTTP auth, lifecycle, voice isolation and idempotency'
     });
     await control('rotate');
     const token3 = ((await (await post('/api/pair', { code: host.status().pairingCode })).json()) as any).token;
+    await t.test('v0.7.93 reconnect: stale call from same phone is stopped, stop reaches voice engine directly', async () => {
+      const a = randomUUID(), b = randomUUID();
+      voice.length = 0;
+      assert.equal((await rpc(token3, 'voice', { action: 'start', sessionId: a, conversationId: randomUUID(), sdp: 'v=0' })).status, 200);
+      // 화면 전환으로 a 의 종료 요청이 오지 않은 채 새 통화를 시작
+      assert.equal((await rpc(token3, 'voice', { action: 'start', sessionId: b, conversationId: randomUUID(), sdp: 'v=0' })).status, 200);
+      assert.deepEqual(voice, [{ type: 'voice_stop', sessionId: a }]);
+      assert.equal((await rpc(token3, 'voice', { action: 'stop', sessionId: b })).status, 200);
+      assert.deepEqual(voice.at(-1), { type: 'voice_stop', sessionId: b });
+    });
+    await control('rotate');
+    const token4 = ((await (await post('/api/pair', { code: host.status().pairingCode })).json()) as any).token;
+    await t.test('v0.7.93 reconnect: another link waits for an active call, takes over a silent one', async () => {
+      const c = randomUUID(), d = randomUUID();
+      assert.equal((await rpc(token3, 'voice', { action: 'start', sessionId: c, conversationId: randomUUID(), sdp: 'v=0' })).status, 200);
+      assert.equal((await post('/api/events', { after: 0 }, token3)).status, 200);
+      assert.equal((await rpc(token4, 'voice', { action: 'start', sessionId: d, conversationId: randomUUID(), sdp: 'v=0' })).status, 409);
+      const now = Date.now;
+      try {
+        Date.now = () => now() + 11_000;
+        voice.length = 0;
+        assert.equal((await rpc(token4, 'voice', { action: 'start', sessionId: d, conversationId: randomUUID(), sdp: 'v=0' })).status, 200);
+        assert.deepEqual(voice, [{ type: 'voice_stop', sessionId: c }]);
+      } finally { Date.now = now; }
+    });
     await t.test('idle session expires after 90 seconds', async () => {
       const now = Date.now;
       try { Date.now = () => now() + 91_000; assert.equal((await rpc(token3, 'status')).status, 401); }

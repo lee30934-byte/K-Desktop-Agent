@@ -6,7 +6,7 @@ import path from 'node:path';
 
 type Emit = (event: Record<string, unknown>) => void;
 type Client = { expires: number; seen: number; events: { seq: number; event: unknown }[]; seq: number;
-  requests: Map<string, Promise<unknown>>; voice?: string };
+  requests: Map<string, Promise<unknown>>; voice?: string; polled?: number };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const methods = new Set(['conversations', 'status', 'send', 'stop', 'voice']);
 const secret = () => randomBytes(32).toString('base64url');
@@ -161,6 +161,7 @@ export class MobileHost {
       client.seen = Date.now();
       if (url.pathname === '/api/disconnect') { this.revoke(token); return this.json(res, 200, { disconnected: true }); }
       if (url.pathname === '/api/events') {
+        client.polled = Date.now();
         if (!Number.isSafeInteger(body.after) || body.after < 0) return this.json(res, 400, { error: '이벤트 위치 오류' });
         if (client.events.length && body.after < client.events[0].seq - 1) return this.json(res, 409, { error: '음성 이벤트 유실. 통화를 다시 연결하세요.' });
         return this.json(res, 200, { events: client.events.filter(e => e.seq > body.after), cursor: client.seq });
@@ -200,10 +201,18 @@ export class MobileHost {
       const allowed = new Set(['start', 'stop', 'reply', 'speak', 'extend']);
       if (!allowed.has(params.action) || !uuid.test(params.sessionId)) return Promise.reject(Error('음성 요청 오류'));
       if (params.action === 'start') {
-        if (client.voice && client.voice !== params.sessionId) return Promise.reject(Error('기존 통화를 종료하세요.'));
-        if ([...this.clients.values()].some(other => other !== client && other.voice)) return Promise.reject(Error('다른 휴대폰에서 통화 중입니다.'));
+        // v0.7.93 — 화면 전환·잠금으로 종료 요청이 도착하지 못한 이전 통화가 남아 재연결을 막지 않게 한다.
+        // 같은 휴대폰의 이전 통화는 새 통화 전에 끊고, 다른 연결의 통화는 음성 이벤트를 10초 넘게 안 가져갔을 때만 끊는다.
+        if (client.voice && client.voice !== params.sessionId) { this.voice({ type: 'voice_stop', sessionId: client.voice }); client.voice = undefined; }
+        for (const other of this.clients.values()) {
+          if (other === client || !other.voice) continue;
+          if (Date.now() - (other.polled ?? other.seen) <= 10_000) return Promise.reject(Error('다른 휴대폰에서 통화 중입니다.'));
+          this.voice({ type: 'voice_stop', sessionId: other.voice }); other.voice = undefined;
+        }
         client.voice = params.sessionId;
       } else if (client.voice !== params.sessionId) return Promise.reject(Error('음성 연결 소유권 오류'));
+      // v0.7.93 — 종료는 PC 화면 경유(relay) 성공 여부와 무관하게 음성 엔진에 바로 전달한다.
+      if (params.action === 'stop') this.voice({ type: 'voice_stop', sessionId: params.sessionId });
     }
     const result = this.relay(client, method, params);
     if (method === 'voice' && params.action === 'stop') {

@@ -4444,7 +4444,25 @@ const TELEGRAM_ALLOWED_METHODS: &[&str] = &[
     "deleteMessage",
     "getFile",
     "getMe",
+    // v0.7.93 — 입력창 "/" 명령 목록과 메뉴 버튼 (봇 UI 설정만, 메시지 수신 경로는 바꾸지 않음).
+    "setMyCommands",
+    "setChatMenuButton",
 ];
+
+#[cfg(test)]
+mod telegram_allowlist_tests {
+    use super::TELEGRAM_ALLOWED_METHODS;
+    #[test]
+    fn hub_ui_methods_allowed_and_webhook_blocked() {
+        for m in ["sendMessage", "setMyCommands", "setChatMenuButton"] {
+            assert!(TELEGRAM_ALLOWED_METHODS.contains(&m), "{m}");
+        }
+        // 수신 경로를 바꾸거나 토큰을 넘기는 메서드는 계속 차단.
+        for m in ["setWebhook", "deleteWebhook", "logOut", "close"] {
+            assert!(!TELEGRAM_ALLOWED_METHODS.contains(&m), "{m}");
+        }
+    }
+}
 
 async fn telegram_post_json(token: &str, method: &str, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
     let token = token.trim();
