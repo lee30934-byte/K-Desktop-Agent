@@ -1,7 +1,7 @@
 // v0.7.54 — TelegramHub 통합 로직 테스트 (가짜 Bot API / 가짜 Luna).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TelegramHub, PROGRESS_FIRST_MS, APPROVAL_TIMEOUT_MS, type HubSettings } from "../src/telegramHub.ts";
+import { TelegramHub, PROGRESS_FIRST_MS, APPROVAL_TIMEOUT_MS, BOT_COMMANDS, MENU_BUTTONS, MENU_KEYBOARD, type HubSettings } from "../src/telegramHub.ts";
 import type { RouteTarget } from "../src/telegramRouter.ts";
 
 const CHAT = "7203583138";
@@ -9,7 +9,7 @@ const CAE: RouteTarget = { convId: "7e8845d0-cae-gui", label: "CAE GUI", aliases
 const KDA: RouteTarget = { convId: "aaaa1111-kda-dev", label: "KDA 개발", aliases: ["kda"], description: "KDA 앱" };
 const DEF = { convId: "5256a6b2-telegram", label: "텔레그램" };
 
-function mk(over: Partial<HubSettings> = {}, opts: { oneshot?: (p: string) => Promise<string>; failSend?: (m: string, p: any) => boolean } = {}) {
+function mk(over: Partial<HubSettings> = {}, opts: { oneshot?: (p: string) => Promise<string>; failSend?: (m: string, p: any) => boolean; phoneLink?: () => Promise<{ url: string; expires: number }> } = {}) {
   let now = new Date(2026, 9, 29, 12, 0).getTime();
   let mid = 100;
   const sent: Array<{ method: string; payload: any }> = [];
@@ -45,6 +45,7 @@ function mk(over: Partial<HubSettings> = {}, opts: { oneshot?: (p: string) => Pr
     log: (l) => { logs.push(l); },
     store: { get: (k) => store.get(k) ?? null, set: (k, v) => void store.set(k, v) },
     setTimeout: (fn, ms) => { timers.push({ fn, at: now + ms }); return 0; },
+    phoneLink: opts.phoneLink,
   });
   return {
     hub, sent, files, turns, store, settings, logs,
@@ -477,4 +478,76 @@ test("전달: 텔레그램을 한 번도 안 쓴 상태면 기록하지 않고 n
   const t = mk();
   assert.equal(await t.hub.noteDispatch(CAE.convId, "x", "cc-dispatch-2"), null);
   assert.equal(t.sent.length, 0);
+});
+
+// v0.7.92 — 휴대폰 연결 링크 · 고정 버튼판 · 명령 목록
+test("/폰연결·/phone·버튼: 링크 + 열기 버튼, 턴은 만들지 않음", async () => {
+  let n = 0;
+  const t = mk({}, { phoneLink: async () => ({ url: `https://smm.example.ts.net:8443/#code=C${++n}`, expires: new Date(2026, 9, 29, 12, 10).getTime() }) });
+  for (const c of ["/폰연결", "/phone", "📞 음성비서"]) await t.hub.handleUpdate(msgU(c));
+  assert.equal(t.turns.length, 0);
+  const msgs = t.sent.filter((s) => s.method === "sendMessage");
+  assert.equal(msgs.length, 3);
+  for (let i = 0; i < 3; i++) {
+    assert.match(String(msgs[i].payload.text), new RegExp(`#code=C${i + 1}`));
+    assert.equal(msgs[i].payload.reply_markup.inline_keyboard[0][0].url, `https://smm.example.ts.net:8443/#code=C${i + 1}`);
+    assert.equal(msgs[i].payload.disable_web_page_preview, true);
+  }
+});
+
+test("/폰연결 실패·미지원은 안내만", async () => {
+  const t = mk({}, { phoneLink: async () => { throw new Error("휴대폰 접속 주소가 없습니다."); } });
+  await t.hub.handleUpdate(msgU("/폰연결"));
+  assert.match(t.texts()[0], /휴대폰 연결 실패: 휴대폰 접속 주소가 없습니다/);
+  const u = mk();
+  await u.hub.handleUpdate(msgU("/폰연결"));
+  assert.match(u.texts()[0], /지원하지 않습니다/);
+  assert.equal(t.turns.length + u.turns.length, 0);
+});
+
+test("버튼판: /start·/menu 는 고정 키보드, 버튼 글자는 명령으로 처리", async () => {
+  const t = mk();
+  await t.hub.handleUpdate(msgU("/start"));
+  await t.hub.handleUpdate(msgU("/menu"));
+  const kb = t.sent.filter((s) => s.method === "sendMessage").map((s) => s.payload.reply_markup);
+  assert.deepEqual(kb, [MENU_KEYBOARD, MENU_KEYBOARD]);
+  assert.equal(MENU_KEYBOARD.is_persistent, true);
+  for (const label of MENU_KEYBOARD.keyboard.flat().map((b) => b.text)) assert.ok(MENU_BUTTONS[label], label);
+  for (const label of ["📊 상태", "📋 현황", "🧭 분배", "❓ 도움", "🚪 방 선택"]) await t.hub.handleUpdate(msgU(label));
+  assert.equal(t.turns.length, 0);
+  const texts = t.texts();
+  assert.ok(texts.some((x) => x.startsWith("📊 KDA 텔레그램 상태")));
+  assert.ok(texts.some((x) => x.startsWith("🧭 분배 대상")));
+  assert.ok(texts.some((x) => x.startsWith("🤖 사용법")));
+  assert.ok(texts.some((x) => x.startsWith("📌 보낼 방")));
+});
+
+test("버튼판 자동 표시는 처음 1번만, 전송 실패면 다음에 재시도", async () => {
+  const fail = mk({}, { failSend: () => true });
+  await fail.hub.ensureMenuKeyboard([CHAT]);
+  assert.equal(fail.store.get("kda_tg_hub_keyboard_v1"), undefined);
+  const t = mk();
+  await t.hub.ensureMenuKeyboard([CHAT]);
+  await t.hub.ensureMenuKeyboard([CHAT]);
+  const msgs = t.sent.filter((s) => s.method === "sendMessage");
+  assert.equal(msgs.length, 1);
+  assert.deepEqual(msgs[0].payload.reply_markup, MENU_KEYBOARD);
+});
+
+test("명령 목록 등록: 영문 소문자 이름만 (텔레그램 규칙)", async () => {
+  const t = mk();
+  assert.equal(await t.hub.registerCommands(), true);
+  const call = t.sent.find((s) => s.method === "setMyCommands");
+  assert.deepEqual(call?.payload.commands, BOT_COMMANDS);
+  for (const c of BOT_COMMANDS) assert.match(c.command, /^[a-z0-9_]{1,32}$/);
+  assert.ok(t.sent.some((s) => s.method === "setChatMenuButton"));
+  // 등록된 영문 명령이 실제로 처리되는지
+  for (const c of BOT_COMMANDS) await t.hub.handleUpdate(msgU(`/${c.command}`));
+  assert.equal(t.turns.length, 0);
+});
+
+test("일반 문장은 버튼으로 오인하지 않음", async () => {
+  const t = mk();
+  await t.hub.handleUpdate(msgU("📞 음성비서 기능 고쳐줘"));
+  assert.equal(t.turns.length, 1);
 });

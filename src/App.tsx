@@ -138,6 +138,7 @@ import {
   stripTrailingUserEcho,
 } from "./telegramBridge";
 import { TelegramHub, setActiveTelegramHub, type HubSettings } from "./telegramHub";
+import { issuePhoneLink } from "./mobileControl";
 import { RemoteApprovalDispatcher } from "./remoteApproval";
 import { formatRemoteQuestions } from "./telegramAbsence";
 import { seedRouteTargets, sanitizeTargets, type RouteTarget } from "./telegramRouter";
@@ -3942,6 +3943,7 @@ export default function App() {
       store: { get: (k) => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) },
       activeConversations: () => readTelegramActiveConversations(),
       allowedChat: chatId => (localStorage.getItem("kda_telegram_allowed_chats") || "").split(",").map(s => s.trim()).includes(chatId),
+      phoneLink: () => issuePhoneLink(),
       statusLines: () => [
         `전체 실행 중 ${conversationTurnGateRef.current.activeConversationIds().size}개 · 전체 예약 ${[...conversationTurnGateRef.current.queues.values()].reduce((n, q) => n + q.length, 0)}개`,
         `텔레그램 진행 중 턴 ${telegramTurnsRef.current.size}개 · 대기열 ${telegramTurnsRef.current.queueLength}개`,
@@ -3951,6 +3953,12 @@ export default function App() {
     });
     setActiveTelegramHub(telegramHubRef.current);
     telegramLog("HUB ready");
+    // v0.7.92 — 입력창 "/" 명령 목록 등록. 토큰이 없으면 조용히 실패(동작 영향 없음).
+    if ((localStorage.getItem("kda_telegram_token") || "").trim()) {
+      const hub = telegramHubRef.current;
+      void hub.registerCommands().then(() => hub.ensureMenuKeyboard(
+        (localStorage.getItem("kda_telegram_allowed_chats") || "").split(",").map(s => s.trim()).filter(Boolean)));
+    }
     return () => { telegramHubRef.current = null; setActiveTelegramHub(null); };
   }, []);
 

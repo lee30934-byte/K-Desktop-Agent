@@ -8,7 +8,16 @@ import { VOICE_EFFECT_PRESETS, voiceEffect, type VoiceEffectPreference } from '.
 import './mobile.css';
 
 type Target = { id: string; title: string; provider?: string; model?: string };
+/** v0.7.92 — 텔레그램 /폰연결 링크(#code=...)로 들어오면 코드를 읽고 주소창에서 즉시 지운다. */
+const linkCode = (() => {
+  const code = new URLSearchParams(location.hash.slice(1)).get('code')?.trim() ?? '';
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  return code;
+})();
+// 새 링크로 들어오면 이전 세션은 버린다 (옛 세션의 401 응답이 새 세션을 지우는 경합 방지).
+if (linkCode) sessionStorage.removeItem('kda_mobile_session');
 const api = new MobileApi();
+const TARGET_KEY = 'kda_mobile_target';
 function MobileApp() {
   const [paired, setPaired] = useState(api.paired), [code, setCode] = useState('');
   const [targets, setTargets] = useState<Target[]>([]), [selected, setSelected] = useState('');
@@ -23,13 +32,29 @@ function MobileApp() {
   const voiceError = voice?.phase === 'error' ? voice.message : '';
   const message = (e: unknown) => e instanceof Error ? e.message : String(e);
   useEffect(() => {
-    api.onExpired = () => { call.current?.end(); setPaired(false); setOnline(false); setTargets([]); setStatus(null); setNotice('PC에서 새 연결 코드를 발급하세요.'); };
+    api.onExpired = () => { call.current?.end(); setPaired(false); setOnline(false); setTargets([]); setStatus(null); setNotice('연결이 끝났습니다. 텔레그램에서 /폰연결 을 보내 다시 연결하세요.'); };
     return () => { call.current?.end(); api.onExpired = () => {}; };
   }, []);
+  const linkUsed = useRef(false);
+  useEffect(() => {
+    if (!linkCode || linkUsed.current) return;
+    linkUsed.current = true;
+    if (!secure) return;
+    setBusy(true);
+    api.pair(linkCode).then(() => { setPaired(true); setNotice('연결했습니다.'); })
+      .catch(e => setError(`${message(e)} 텔레그램에서 /폰연결 을 다시 보내 새 링크를 받으세요.`))
+      .finally(() => setBusy(false));
+  }, []);
+  useEffect(() => { if (selected) localStorage.setItem(TARGET_KEY, selected); }, [selected]);
   useEffect(() => {
     if (!paired) return;
     let closed = false;
-    void api.rpc('conversations').then(list => { if (!closed) { setTargets(list); setOnline(true); } }).catch(e => { if (!closed) { setOnline(false); setError(message(e)); } });
+    void api.rpc('conversations').then((list: Target[]) => {
+      if (closed) return;
+      setTargets(list); setOnline(true);
+      const last = localStorage.getItem(TARGET_KEY) || '';
+      if (last && list.some(t => t.id === last)) setSelected(prev => prev || last);
+    }).catch(e => { if (!closed) { setOnline(false); setError(message(e)); } });
     return () => { closed = true; };
   }, [paired]);
   useEffect(() => {
@@ -86,7 +111,7 @@ function MobileApp() {
       <p>{live ? voice?.message : paired ? target ? `${target.title} · 무엇을 도와드릴까요?` : '명령할 대화를 골라 주세요' : 'PC의 O2를 휴대폰으로'}</p>
     </section>
     {!secure && <p className="alert" role="alert">음성 연결에는 HTTPS가 필요합니다. PC 설정의 개인 HTTPS 주소로 접속하세요.</p>}
-    {!paired ? <section className="surface pairing"><h1>내 PC와 연결</h1><p>PC의 KDA 설정 → 휴대폰 아바타에서 연결을 켜고 일회용 코드를 입력하세요.</p>
+    {!paired ? <section className="surface pairing"><h1>내 PC와 연결</h1><p>{busy && linkCode ? 'PC와 연결하는 중입니다…' : '텔레그램 봇에 /폰연결 을 보내고 받은 링크를 누르면 바로 연결됩니다. PC 화면의 일회용 코드를 직접 입력해도 됩니다.'}</p>
       <form onSubmit={e => { e.preventDefault(); void act(async () => { await api.pair(code.trim()); setCode(''); setPaired(true); setNotice('연결했습니다. 명령할 대화를 선택하세요.'); }); }}>
         <label htmlFor="pair-code">연결 코드</label><input id="pair-code" type="password" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} placeholder="PC에 표시된 일회용 코드" />
         <button className="primary" disabled={busy || !code.trim() || !secure}>PC 연결하기</button>

@@ -88,7 +88,49 @@ export interface HubDeps {
   activeConversations?(): AbsenceTarget[];
   allowedChat?(chatId: string): boolean;
   setTimeout?(fn: () => void, ms: number): unknown;
+  /** v0.7.92 — /폰연결: 휴대폰 연결을 켜고(꺼져 있으면) 새 일회용 코드가 든 접속 주소를 만든다. */
+  phoneLink?(): Promise<{ url: string; expires: number }>;
 }
+
+/** v0.7.92 — setMyCommands 목록. 이름은 텔레그램 규칙상 영문 소문자. 한글 명령(/폰연결 등)도 계속 동작. */
+export const BOT_COMMANDS = [
+  { command: "menu", description: "버튼 메뉴 열기" },
+  { command: "phone", description: "휴대폰 음성비서 연결 링크" },
+  { command: "status", description: "KDA 상태와 최근 기록" },
+  { command: "jobs", description: "최근 명령 진행 현황" },
+  { command: "room", description: "보낼 방 고르기" },
+  { command: "route", description: "분배 대상과 별칭" },
+  { command: "help", description: "사용법" },
+];
+/** v0.7.92 — 채팅창 아래 항상 떠 있는 버튼판 (reply keyboard). 버튼 글자 = 명령. */
+export const MENU_BUTTONS: Record<string, string> = {
+  "📞 음성비서": "phone",
+  "📊 상태": "status",
+  "📋 현황": "jobs",
+  "🚪 방 선택": "room",
+  "🧭 분배": "route",
+  "❓ 도움": "help",
+};
+export const MENU_KEYBOARD = {
+  keyboard: [
+    [{ text: "📞 음성비서" }],
+    [{ text: "📊 상태" }, { text: "📋 현황" }],
+    [{ text: "🚪 방 선택" }, { text: "🧭 분배" }],
+    [{ text: "❓ 도움" }],
+  ],
+  is_persistent: true,
+  resize_keyboard: true,
+  input_field_placeholder: "할 일을 적거나 아래 버튼을 누르세요",
+};
+const K_KEYBOARD_SENT = "kda_tg_hub_keyboard_v1";
+const MENU_ACTIONS: Record<string, (hub: TelegramHub, chatId: string) => Promise<void>> = {
+  phone: (h, c) => h.cmdPhone(c),
+  status: (h, c) => h.cmdStatus(c),
+  jobs: (h, c) => h.cmdBoard(c),
+  room: (h, c) => h.cmdRoom(c),
+  route: (h, c) => h.cmdRoutes(c),
+  help: (h, c) => h.cmdHelp(c),
+};
 
 export const PROGRESS_FIRST_MS = 5 * 60 * 1000;
 export const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -379,6 +421,8 @@ export class TelegramHub {
 
     // 명령
     const trimmed = text.trim();
+    const button = MENU_BUTTONS[trimmed];
+    if (button && MENU_ACTIONS[button]) return MENU_ACTIONS[button](this, chatId);
     const absenceCommand = /^\/(부재|absence)(?:@\S+)?(?:\s+(.*))?$/i.exec(trimmed);
     if (absenceCommand) return this.cmdAbsence(chatId, (absenceCommand[2] ?? "").trim());
     if (/^\/(상태|status)(?:@\S+)?(?:\s|$)/i.test(trimmed)) return this.cmdStatus(chatId);
@@ -394,12 +438,12 @@ export class TelegramHub {
       });
       return;
     }
-    if (/^\/(도움|help|start)(?:@\S+)?(?:\s|$)/i.test(trimmed)) return this.cmdHelp(chatId);
+    if (/^\/start(?:@\S+)?(?:\s|$)/i.test(trimmed)) return this.cmdMenu(chatId);
+    if (/^\/(도움|help)(?:@\S+)?(?:\s|$)/i.test(trimmed)) return this.cmdHelp(chatId);
+    if (/^\/(폰연결|폰|phone)(?:@\S+)?\s*$/i.test(trimmed)) return this.cmdPhone(chatId);
+    if (/^\/(메뉴|명령|menu)(?:@\S+)?\s*$/i.test(trimmed)) return this.cmdMenu(chatId);
     if (/^\/(분배|route)(?:@\S+)?(?:\s|$)/i.test(trimmed)) return this.cmdRoutes(chatId);
-    if (/^\/(현황|board|jobs)(?:@\S+)?(?:\s|$)/i.test(trimmed)) {
-      await this.sendText(chatId, formatBoard(this.ledger.recent(this.d.now()).filter((e) => e.chatId === chatId), this.d.now()), undefined);
-      return;
-    }
+    if (/^\/(현황|board|jobs)(?:@\S+)?(?:\s|$)/i.test(trimmed)) return this.cmdBoard(chatId);
     const room = /^\/(방|room)(?:@\S+)?(?:\s+(\S+))?\s*$/i.exec(trimmed);
     if (room) return this.cmdRoom(chatId, room[2]);
     const mv = /^\/(이동|move)\s+@?(\S+)\s*$/i.exec(trimmed);
@@ -541,6 +585,14 @@ export class TelegramHub {
       return;
     }
 
+    const menu = /^menu:([a-z]+)$/.exec(data);
+    if (menu && chatId) {
+      const run = MENU_ACTIONS[menu[1]];
+      if (!run) { await answer("지원하지 않는 메뉴입니다."); return; }
+      await answer("");
+      return run(this, chatId);
+    }
+
     const rm = /^room:(\d+):([0-9a-zA-Z-]{1,8})$/.exec(data);
     if (rm && chatId) {
       const t = this.roomList()[Number(rm[1])];
@@ -588,7 +640,7 @@ export class TelegramHub {
   }
 
   // ── 명령 ────────────────────────────────────────────────
-  private async cmdStatus(chatId: string): Promise<void> {
+  async cmdStatus(chatId: string): Promise<void> {
     const s = this.d.settings();
     const onoff = (b: boolean) => (b ? "켜짐" : "꺼짐");
     const lines = [
@@ -606,11 +658,65 @@ export class TelegramHub {
     await this.sendText(chatId, lines.join("\n"), undefined);
   }
 
-  private async cmdHelp(chatId: string): Promise<void> {
+  /** v0.7.92 — '/' 입력 시 뜨는 명령 목록 등록 (텔레그램 규칙: 영문 소문자만). 실패해도 동작엔 영향 없음. */
+  async registerCommands(): Promise<boolean> {
+    try {
+      await this.d.api.call("setMyCommands", { commands: BOT_COMMANDS });
+      await this.d.api.call("setChatMenuButton", { menu_button: { type: "commands" } }).catch(() => {});
+      this.note("COMMANDS", `registered ${BOT_COMMANDS.length}`);
+      return true;
+    } catch (e) {
+      this.note("COMMANDS-FAILED", String(e).slice(0, 160));
+      return false;
+    }
+  }
+
+  /** v0.7.92 — 버튼판: 누르기만 하면 되는 주요 제어. */
+  async cmdMenu(chatId: string): Promise<void> {
+    await this.sendText(chatId, "🎛 아래 버튼판에서 고르세요. 할 일은 그냥 적어 보내면 알맞은 대화로 갑니다.", undefined, MENU_KEYBOARD);
+  }
+
+  /** v0.7.92 — 업데이트 후 처음 한 번 허용 chat 에 버튼판을 띄운다 (이후엔 텔레그램이 계속 유지). */
+  async ensureMenuKeyboard(chatIds: string[]): Promise<void> {
+    if (this.d.store.get(K_KEYBOARD_SENT) === "1") return;
+    let ok = false;
+    for (const chatId of chatIds) {
+      if (!chatId) continue;
+      const id = await this.sendText(chatId, "🎛 KDA 버튼판을 켰습니다. 아래 버튼을 누르거나, 할 일을 그냥 적어 보내세요.", undefined, MENU_KEYBOARD);
+      if (id !== undefined) ok = true;
+    }
+    if (ok) this.d.store.set(K_KEYBOARD_SENT, "1");
+  }
+
+  async cmdBoard(chatId: string): Promise<void> {
+    await this.sendText(chatId, formatBoard(this.ledger.recent(this.d.now()).filter((e) => e.chatId === chatId), this.d.now()), undefined);
+  }
+
+  /** v0.7.92 — 휴대폰 음성비서 접속 링크(일회용 코드 포함)를 보낸다. 허용 chat 에서만. */
+  async cmdPhone(chatId: string): Promise<void> {
+    if (!this.d.phoneLink) { await this.sendText(chatId, "이 KDA 버전은 휴대폰 연결 링크를 지원하지 않습니다.", undefined); return; }
+    try {
+      const { url, expires } = await this.d.phoneLink();
+      const until = new Date(expires).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+      this.note("PHONE-LINK", `issued until ${until}`);
+      await this.sendText(chatId, [
+        "📱 휴대폰 음성비서 연결",
+        url,
+        `- 링크를 누르면 바로 연결됩니다 (${until}까지 1번만 사용).`,
+        "- 휴대폰 Tailscale 이 켜져 있어야 열립니다.",
+        "- 링크는 PC 작업 권한을 연결하니 다른 사람에게 전달하지 마세요.",
+      ].join("\n"), undefined, { inline_keyboard: [[{ text: "📞 음성비서 열기", url }]] });
+    } catch (e) {
+      this.note("PHONE-LINK-FAILED", String(e).slice(0, 160));
+      await this.sendText(chatId, `📱 휴대폰 연결 실패: ${String(e instanceof Error ? e.message : e).slice(0, 200)}`, undefined);
+    }
+  }
+
+  async cmdHelp(chatId: string): Promise<void> {
     await this.sendText(
       chatId,
       [
-        "🤖 사용법",
+        "🤖 사용법 — 아래 버튼판을 누르면 됩니다. 버튼판이 안 보이면 /menu 를 보내세요.",
         "- 그냥 보내면 주제에 맞는 대화로 자동 분배됩니다.",
         "- 여러 작업을 한 메시지로 보내면 대화별로 나눠 각각 전달합니다 (예: CAE는 … 음악공유방은 …).",
         "- @별칭 내용 → 그 대화로 바로 (/분배 로 별칭 확인). @1, @2 처럼 번호도 됩니다.",
@@ -619,6 +725,7 @@ export class TelegramHub {
         "- 봇 메시지에 답장 → 그 메시지를 보낸 대화로",
         "- 요약 메시지에 '자세히' 답장 → 원문",
         "- /이동 별칭 → 직전 메시지를 다른 대화로 다시 보내고 분류기에 학습",
+        "- /폰연결 → 휴대폰 음성비서 접속 링크 (누르면 바로 연결)",
         "- /상태 → 브리지 상태와 최근 기록",
         "- /부재 36 → 현재 작업만 36시간 알림 연결 (재시작 복원), /부재 종료",
         "- /부재검증 → 명령 실행 없는 휴대폰 승인 버튼 왕복 시험",
@@ -628,7 +735,7 @@ export class TelegramHub {
     );
   }
 
-  private async cmdRoutes(chatId: string): Promise<void> {
+  async cmdRoutes(chatId: string): Promise<void> {
     const ts = this.d.targets();
     const lines = ["🧭 분배 대상", `- 0. (기본) ${this.d.defaultTarget().label} — @0`];
     ts.forEach((t, i) => lines.push(`- ${i + 1}. ${t.label} — @${i + 1}${t.aliases.filter((a) => a !== String(i + 1)).map((a) => ` @${a}`).join("")}`));
@@ -663,7 +770,7 @@ export class TelegramHub {
   }
 
   /** v0.7.68 — /방 : 방 버튼 목록. /방 2 : 2번 방을 바로 고름. 고른 방으로 다음 메시지 1건이 갑니다. */
-  private async cmdRoom(chatId: string, arg?: string): Promise<void> {
+  async cmdRoom(chatId: string, arg?: string): Promise<void> {
     const list = this.roomList();
     if (arg !== undefined) {
       const n = Number(arg.replace(/^@/, ""));
