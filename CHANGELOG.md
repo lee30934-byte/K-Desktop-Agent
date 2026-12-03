@@ -1,3 +1,12 @@
+## [0.7.92] - 2026-12-03
+
+### Added
+- Telegram menu keyboard: a button panel (음성비서 / 상태 / 현황 / 방 선택 / 분배 / 도움) stays under the chat input. It appears once automatically after this update and again with /start or /menu. Tapping a button runs the command without starting a conversation turn.
+- /폰연결 (/phone): turns on the phone companion with the saved address if it is off, or issues a new one-time code if it is on, and replies with a link plus an open button. The code travels in the URL fragment so it is not sent to servers or proxy logs.
+- Phone page: opening a /폰연결 link pairs automatically, removes the code from the address bar and remembers the last selected conversation. Expired links tell the user to send /폰연결 again.
+- Typing "/" in Telegram lists the bot commands (menu, phone, status, jobs, room, route, help). Korean commands keep working.
+- Telegram dispatch: the 'AI 게임' room is target 6 (@6, @ai게임).
+
 ## [0.7.91] - 2026-11-24
 
 ### Added
