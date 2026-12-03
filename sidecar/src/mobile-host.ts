@@ -9,8 +9,8 @@ type Client = { expires: number; seen: number; events: { seq: number; event: unk
   requests: Map<string, Promise<unknown>>; voice?: string; polled?: number };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const methods = new Set(['conversations', 'status', 'send', 'stop', 'voice']);
-/** v0.7.94 — 휴대폰 화면 잠금(iOS 가 페이지를 멈춤) 뒤 돌아와도 다시 연결 코드 없이 이어지도록 15분까지 유지. */
-export const MOBILE_IDLE_MS = 15 * 60_000;
+/** v0.7.94 — 휴대폰 화면 잠금(iOS 가 페이지를 멈춤) 뒤 돌아와도 다시 연결 코드 없이 이어지도록 5분까지 유지(2026-12-03 K 지정). */
+export const MOBILE_IDLE_MS = 5 * 60_000;
 const secret = () => randomBytes(32).toString('base64url');
 const same = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 

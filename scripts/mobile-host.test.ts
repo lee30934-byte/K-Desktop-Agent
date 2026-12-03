@@ -156,15 +156,15 @@ test('mobile host: actual HTTP auth, lifecycle, voice isolation and idempotency'
         assert.deepEqual(voice, [{ type: 'voice_stop', sessionId: c }]);
       } finally { Date.now = now; }
     });
-    await t.test('v0.7.94 session survives a phone screen lock (5 min) without a new code', async () => {
+    await t.test('v0.7.94 session survives a phone screen lock (4 min) without a new code', async () => {
       const now = Date.now;
-      try { Date.now = () => now() + 5 * 60_000; assert.equal((await rpc(token3, 'status')).status, 200); }
+      try { Date.now = () => now() + 4 * 60_000; assert.equal((await rpc(token3, 'status')).status, 200); }
       finally { Date.now = now; }
     });
-    await t.test('idle session expires after 15 minutes', async () => {
+    await t.test('idle session expires after 5 minutes', async () => {
       const now = Date.now;
-      // 직전 테스트가 seen 을 +5분으로 갱신했으므로 그 시점 기준으로 만료를 잰다.
-      try { Date.now = () => now() + 5 * 60_000 + MOBILE_IDLE_MS + 1_000; assert.equal((await rpc(token3, 'status')).status, 401); }
+      // 직전 테스트가 seen 을 +4분으로 갱신했으므로 그 시점 기준으로 만료를 잰다.
+      try { Date.now = () => now() + 4 * 60_000 + MOBILE_IDLE_MS + 1_000; assert.equal((await rpc(token3, 'status')).status, 401); }
       finally { Date.now = now; }
     });
     await t.test('disable closes listener and invalidates all pairing credentials', async () => {
