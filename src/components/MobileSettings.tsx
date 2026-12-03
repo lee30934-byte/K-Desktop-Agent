@@ -29,7 +29,7 @@ export default function MobileSettings() {
     {state?.enabled && state.pairingCode && <div style={{ overflowWrap: 'anywhere' }}>
       <p>휴대폰에서 <strong>{state.origin}</strong>에 접속한 뒤 아래 일회용 코드를 입력하세요. 10분 안에 한 번만 사용할 수 있습니다.</p>
       <code style={{ userSelect: 'all' }}>{state.pairingCode}</code>
-      <p className="settings-row-desc">코드는 PC 작업 권한을 연결합니다. 다른 사람에게 공유하지 마세요. 연결 후 8시간 또는 90초 이상 접속이 끊기면 만료됩니다.</p>
+      <p className="settings-row-desc">코드는 PC 작업 권한을 연결합니다. 다른 사람에게 공유하지 마세요. 연결 후 8시간 또는 15분 이상 접속이 끊기면 만료됩니다.</p>
     </div>}
     {error && <p role="alert">{error}</p>}
   </div>;

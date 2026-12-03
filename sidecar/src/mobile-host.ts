@@ -9,6 +9,8 @@ type Client = { expires: number; seen: number; events: { seq: number; event: unk
   requests: Map<string, Promise<unknown>>; voice?: string; polled?: number };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const methods = new Set(['conversations', 'status', 'send', 'stop', 'voice']);
+/** v0.7.94 — 휴대폰 화면 잠금(iOS 가 페이지를 멈춤) 뒤 돌아와도 다시 연결 코드 없이 이어지도록 15분까지 유지. */
+export const MOBILE_IDLE_MS = 15 * 60_000;
 const secret = () => randomBytes(32).toString('base64url');
 const same = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
@@ -82,7 +84,7 @@ export class MobileHost {
       server.on('error', () => { void this.close(); });
       this.pairing = secret(); this.pairingExpires = Date.now() + 10 * 60_000;
       this.sweep = setInterval(() => {
-        for (const [key, client] of this.clients) if (client.expires <= Date.now() || Date.now() - client.seen > 90_000) this.revoke(key);
+        for (const [key, client] of this.clients) if (client.expires <= Date.now() || Date.now() - client.seen > MOBILE_IDLE_MS) this.revoke(key);
       }, 10_000);
       this.sweep.unref(); return this.status();
     } finally { this.changing = false; }
@@ -157,7 +159,7 @@ export class MobileHost {
       }
       const token = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
       const client = this.clients.get(token);
-      if (!client || client.expires <= Date.now() || Date.now() - client.seen > 90_000) { this.revoke(token); return this.json(res, 401, { error: '연결이 만료되었습니다. PC에서 다시 연결하세요.' }); }
+      if (!client || client.expires <= Date.now() || Date.now() - client.seen > MOBILE_IDLE_MS) { this.revoke(token); return this.json(res, 401, { error: '연결이 만료되었습니다. PC에서 다시 연결하세요.' }); }
       client.seen = Date.now();
       if (url.pathname === '/api/disconnect') { this.revoke(token); return this.json(res, 200, { disconnected: true }); }
       if (url.pathname === '/api/events') {

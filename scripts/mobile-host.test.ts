@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { MobileHost } from '../sidecar/src/mobile-host';
+import { MobileHost, MOBILE_IDLE_MS } from '../sidecar/src/mobile-host';
 
 test('mobile host: actual HTTP auth, lifecycle, voice isolation and idempotency', async t => {
   const reserve = net.createServer();
@@ -156,9 +156,15 @@ test('mobile host: actual HTTP auth, lifecycle, voice isolation and idempotency'
         assert.deepEqual(voice, [{ type: 'voice_stop', sessionId: c }]);
       } finally { Date.now = now; }
     });
-    await t.test('idle session expires after 90 seconds', async () => {
+    await t.test('v0.7.94 session survives a phone screen lock (5 min) without a new code', async () => {
       const now = Date.now;
-      try { Date.now = () => now() + 91_000; assert.equal((await rpc(token3, 'status')).status, 401); }
+      try { Date.now = () => now() + 5 * 60_000; assert.equal((await rpc(token3, 'status')).status, 200); }
+      finally { Date.now = now; }
+    });
+    await t.test('idle session expires after 15 minutes', async () => {
+      const now = Date.now;
+      // 직전 테스트가 seen 을 +5분으로 갱신했으므로 그 시점 기준으로 만료를 잰다.
+      try { Date.now = () => now() + 5 * 60_000 + MOBILE_IDLE_MS + 1_000; assert.equal((await rpc(token3, 'status')).status, 401); }
       finally { Date.now = now; }
     });
     await t.test('disable closes listener and invalidates all pairing credentials', async () => {

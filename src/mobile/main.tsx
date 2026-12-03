@@ -15,7 +15,7 @@ const linkCode = (() => {
   return code;
 })();
 // 새 링크로 들어오면 이전 세션은 버린다 (옛 세션의 401 응답이 새 세션을 지우는 경합 방지).
-if (linkCode) sessionStorage.removeItem('kda_mobile_session');
+if (linkCode) localStorage.removeItem('kda_mobile_session');
 const api = new MobileApi();
 const TARGET_KEY = 'kda_mobile_target';
 function MobileApp() {
@@ -77,6 +77,22 @@ function MobileApp() {
     window.addEventListener('pagehide', stop);
     return () => { window.removeEventListener('pagehide', stop); };
   }, []);
+  // v0.7.94 — 통화 중 화면 자동 꺼짐 방지(Screen Wake Lock, iOS 16.4+). 화면이 잠기면 iOS 가 페이지·마이크를 멈춘다.
+  // 화면을 다시 켜면 잠금이 풀리므로 visible 이 될 때마다 다시 요청한다.
+  useEffect(() => {
+    if (!live) return;
+    type Lock = { release(): Promise<void> };
+    const nav = navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<Lock> } };
+    if (!nav.wakeLock) { setNotice('이 기기는 통화 중 화면 켜두기를 지원하지 않습니다. 화면이 잠기면 통화가 끊깁니다.'); return; }
+    let lock: Lock | undefined, closed = false;
+    const acquire = () => {
+      if (closed || document.visibilityState !== 'visible') return;
+      void nav.wakeLock!.request('screen').then(l => { if (closed) void l.release(); else lock = l; }).catch(() => {});
+    };
+    acquire();
+    document.addEventListener('visibilitychange', acquire);
+    return () => { closed = true; document.removeEventListener('visibilitychange', acquire); void lock?.release().catch(() => {}); };
+  }, [live]);
   const act = async (work: () => Promise<void>) => {
     setError(''); setBusy(true);
     try { await work(); } catch (e) { setError(message(e)); } finally { setBusy(false); }

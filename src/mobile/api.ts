@@ -1,7 +1,7 @@
 import type { VoiceEvent, VoiceTransport } from '../voiceSession';
 
 export class MobileApi {
-  private token = sessionStorage.getItem('kda_mobile_session') ?? '';
+  private token = localStorage.getItem('kda_mobile_session') ?? '';
   private handlers = new Set<(event: VoiceEvent) => void>();
   private cursor = 0;
   private polling?: ReturnType<typeof setTimeout>;
@@ -31,13 +31,13 @@ export class MobileApi {
   }
   async pair(code: string) {
     const { token } = await this.post('/api/pair', { code });
-    this.token = token; this.stopped = false; this.cursor = 0; sessionStorage.setItem('kda_mobile_session', token);
+    this.token = token; this.stopped = false; this.cursor = 0; localStorage.setItem('kda_mobile_session', token);
   }
   rpc(method: string, params: Record<string, unknown> = {}): Promise<any> {
     return this.post('/api/rpc', { id: crypto.randomUUID(), method, params }).then(v => v.result);
   }
   private clear() {
-    this.token = ''; this.stopped = true; this.generation++; clearTimeout(this.polling); sessionStorage.removeItem('kda_mobile_session');
+    this.token = ''; this.stopped = true; this.generation++; clearTimeout(this.polling); localStorage.removeItem('kda_mobile_session');
   }
   async disconnect() { try { await this.post('/api/disconnect', {}); } finally { this.clear(); } }
   private async poll(generation: number) {

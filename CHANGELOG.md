@@ -1,3 +1,9 @@
+## [0.7.94] - 2026-12-03
+
+### Changed
+- Phone voice call keeps the screen on while a call is active (Screen Wake Lock, iOS 16.4+), re-requested whenever the page becomes visible again. iOS still stops a web page and its microphone when the screen is locked manually; a native app would be needed for locked-screen calls.
+- Phone link stays paired through a screen lock: idle expiry is 15 minutes instead of 90 seconds and the session is kept in the phone's local storage, so returning to the page does not need a new /폰연결 link. The 8-hour limit is unchanged.
+
 ## [0.7.93] - 2026-12-03
 
 ### Fixed
