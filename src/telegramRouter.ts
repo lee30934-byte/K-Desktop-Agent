@@ -386,6 +386,8 @@ export const DEFAULT_ROUTE_SPECS: RouteSpec[] = [
   { folder: /^KDA/i, label: "KDA 개발", aliases: ["kda"] },
   { folder: /쇼츠|shorts/i, label: "쇼츠", aliases: ["쇼츠", "shorts"] },
   { folder: /SIGILFALL/i, label: "SIGILFALL", aliases: ["sigil", "시길"] },
+  // 2026-12-03 K 승인(커맨드센터 #15·#23): AI 게임 폴더 방을 @6 으로 추가. 기존 1~5 순서 유지.
+  { folder: /^AI 게임$/i, label: "AI 게임", aliases: ["ai게임"] },
 ];
 
 export function seedRouteTargets(

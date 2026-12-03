@@ -246,3 +246,37 @@ test("실측 모델 응답: 복합 명령 2건 모두 CAE·음악공유방·Treb
     assert.deepEqual(ds.map((d) => d.label), ["CAE GUI", "음악공유방", "Treblo"]);
   }
 });
+
+test("분배 대상 @6: AI 게임 방 추가, 기존 1~5 번호·별칭 보존, 별칭 충돌 없음", async () => {
+  const folders = [
+    { id: "f-cae", name: "설계해석 자동화" }, { id: "f-kda", name: "KDA 개발" }, { id: "f-sh", name: "쇼츠" },
+    { id: "f-sg", name: "SIGILFALL" }, { id: "f-aidev", name: "AI 개발" }, { id: "f-game", name: "AI 게임" }, { id: "f-tg", name: "텔레그램" },
+  ];
+  const convs = [
+    { id: "aidev", title: "AI 개발 대화", folderId: "f-aidev" },
+    { id: "game", title: "인디 게임 개발", folderId: "f-game" },
+    { id: "cae-gui", title: "[CAE GUI] UI", folderId: "f-cae" }, { id: "cae-sol", title: "[CAE Solver] 엔진", folderId: "f-cae" },
+    { id: "kda", title: "KDA", folderId: "f-kda" }, { id: "sh", title: "쇼츠", folderId: "f-sh" },
+    { id: "sg", title: "EP01", folderId: "f-sg" }, { id: "tg", title: "📱 텔레그램", folderId: "f-tg" },
+  ];
+  const t = seedRouteTargets(folders, convs, "tg");
+  assert.deepEqual(t.map((x) => x.convId), ["cae-gui", "cae-sol", "kda", "sh", "sg", "game"]);
+  assert.equal(t[5].label, "AI 게임");
+  assert.deepEqual(t[5].aliases, ["ai게임"]);
+  assert.ok(!t.some((x) => /인디/.test(x.label) || x.aliases.some((a) => /인디/.test(a))), "인디 표기 없음");
+  const all = t.flatMap((x) => x.aliases.map((a) => a.toLowerCase()));
+  assert.equal(new Set(all).size, all.length, "별칭 중복 없음");
+  assert.ok(!all.some((a) => /^\d+$/.test(a)), "숫자 별칭은 번호 자동 부여와 겹치지 않음");
+  const { decideRoute } = await import("../src/telegramRouter.ts");
+  const def = { convId: "tg", label: "텔레그램", aliases: [], description: "" };
+  const numbered = t.map((x, i) => ({ ...x, aliases: [...x.aliases, String(i + 1)] }));
+  for (const q of ["@6 상태", "@ai게임 상태", "@AI게임 상태"]) {
+    const d = await decideRoute({ text: q, targets: numbered, defaultTarget: def, now: 0 });
+    assert.equal(d.convId, "game", q);
+    assert.equal(d.text, "상태");
+  }
+  for (const [q, id] of [["@1 x", "cae-gui"], ["@5 x", "sg"], ["@시길 x", "sg"], ["@0 x", "tg"], ["@인디 x", "tg"]]) {
+    const d = await decideRoute({ text: q, targets: numbered, defaultTarget: def, now: 0 });
+    assert.equal(d.convId, id, q);
+  }
+});
