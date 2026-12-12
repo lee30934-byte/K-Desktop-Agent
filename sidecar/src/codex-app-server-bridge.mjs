@@ -254,7 +254,7 @@ async function start(input) {
   // v0.7.84/v0.7.86 — Codex 내장 computer_use·browser_use 등 KDA 도구와 겹치는 기능은 끄고 시작한다.
   // 목록·이유·플래그 형식(-c, --disable 금지)은 codex-features.mjs 참고. 화면/웹 조작은 k-personal 경로만.
   server = spawn(codex, codexAppServerArgs(), {
-    stdio: ["pipe", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"], shell: process.platform === "win32" && !codex.toLowerCase().endsWith(".exe"), windowsHide: true,
     env: process.env,
   });
   server.on("error", (error) => fail(error.message));

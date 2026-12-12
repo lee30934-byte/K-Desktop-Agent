@@ -1,4 +1,5 @@
 import { clampEffortForModel, defaultLevelForModel, levelsForModel, normalizeStoredEffort, REASONING_LABELS } from "../reasoningEffort";
+import { isCatalogProvider, modelOptions, saveModelCatalog, useModelCatalogs, type CatalogProvider } from "../modelCatalog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import TelegramHubSettings from "./TelegramHubSettings";
 import MobileSettings from "./MobileSettings";
@@ -340,7 +341,7 @@ const API_PROVIDERS: APIProvider[] = [
       // GPT-6.2 (2026-11-19 추가). Codex CLI 0.170.0 카탈로그에서 확인하고 실제 호출로 확정:
       //   -m gpt-6.2-sol / gpt-6.2-astra → rc=0 MODEL_OK, 음성 대조 gpt-6.2-nonexistent → rc=1 (판별력 있음).
       //   CLI 0.164.0 카탈로그에는 없었다 → 구버전 CLI 에서는 거부될 수 있음.
-      { id: "gpt-6.2-astra", label: "GPT-6.2 Astra (최강 · 복합 작업 · CLI 0.170+)" },
+      { id: "gpt-6.2-astra", label: "GPT-6.2 Astra (CLI 0.170+)" },
       { id: "gpt-6.2-sol", label: "GPT-6.2 Sol (코딩·일상 작업 · 500K · CLI 0.170+)" },
       { id: "gpt-6-astra", label: "GPT-6 Astra (이전 세대 · 복합 작업)" },
       { id: "gpt-6.1-sol", label: "GPT-6.1 Sol (코딩·에이전트 · 500K)" },
@@ -1258,14 +1259,17 @@ function ToolImageModeToggle() {
   );
 }
 
-// v0.7.90 — 대화별 모델 선택(사이드바)용. 모델 목록의 단일 출처는 위 API_PROVIDERS.
-export function providerModelOptions(providerId: string | null | undefined): Array<{ id: string; label: string }> {
+// 설정과 대화별 메뉴에 같은 CLI 목록을 제공한다.
+export function providerModelOptions(providerId: string | null | undefined, selected?: string | null): Array<{ id: string; label: string }> {
   if (!providerId) return [];
   const p = API_PROVIDERS.find((x) => x.id === providerId);
-  return p ? p.models.map((m) => ({ id: m.id, label: m.label })) : [];
+  return p ? modelOptions(p.id, p.models, selected) : [];
 }
 
 export default function Settings({ open, onClose, mcpConnected, activeConversationId = null, onConversationsImported, focusSection = null }: SettingsProps) {
+  const modelCatalogs = useModelCatalogs();
+  const [catalogRefreshing, setCatalogRefreshing] = useState(false);
+  const [catalogErrors, setCatalogErrors] = useState<Partial<Record<CatalogProvider, string>>>({});
   const [autoStart, setAutoStart] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -2134,7 +2138,7 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
   function defaultModelOf(providerId: string): string {
     const provider = API_PROVIDERS.find((p) => p.id === providerId);
     const saved = defaultModelMap[providerId];
-    if (saved && provider?.models.some((m) => m.id === saved)) return saved;
+    if (saved && (isCatalogProvider(providerId) || provider?.models.some((m) => m.id === saved))) return saved;
     return provider?.models[0]?.id ?? "default";
   }
 
@@ -3227,6 +3231,27 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
   if (!open) return null;
 
   const currentProvider = API_PROVIDERS.find(p => p.id === activeProvider);
+  const catalog = isCatalogProvider(activeProvider) ? modelCatalogs[activeProvider] : undefined;
+  const catalogError = isCatalogProvider(activeProvider) ? catalogErrors[activeProvider] : undefined;
+
+  async function updateEnginesAndModels() {
+    if (catalogRefreshing) return;
+    setCatalogRefreshing(true);
+    setCatalogErrors({});
+    try {
+      await Promise.all((["codex", "claude"] as const).map(async (provider) => {
+        try {
+          const result = await invoke<{ version: string; models: unknown }>("update_cli_and_models", { provider });
+          saveModelCatalog(provider, result.models, result.version);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          setCatalogErrors((previous) => ({ ...previous, [provider]: message }));
+        }
+      }));
+    } finally {
+      setCatalogRefreshing(false);
+    }
+  }
 
   // 카테고리별 권한 그룹화
   const permissionsByCategory = {
@@ -4639,6 +4664,32 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
                     >
                       {currentProvider.id === "codex" ? "수동 모델" : "모델 선택"}
                     </div>
+                    {isCatalogProvider(currentProvider.id) && (
+                      <div style={{ marginBottom: 8 }}>
+                        <button type="button" className="btn-sm" disabled={catalogRefreshing}
+                          onClick={() => void updateEnginesAndModels()}>
+                          {catalogRefreshing ? "CLI 및 모델 목록 업데이트 중…" : "CLI 및 모델 목록 업데이트"}
+                        </button>
+                        <div className="settings-row-desc" role="status">
+                          {catalogError
+                            ? `${catalogError} 기존 목록을 계속 표시합니다.`
+                            : catalog
+                              ? `${catalog.version ? `CLI ${catalog.version} · ` : ""}${catalog.models.length}개 모델 · ${new Date(catalog.checkedAt).toLocaleString("ko-KR")} 확인`
+                              : "Codex와 Claude Code를 업데이트하고 선택 가능한 모델을 불러옵니다."}
+                        </div>
+                        {(["codex", "claude"] as const).filter((provider) => provider !== currentProvider.id).map((provider) => {
+                          const other = modelCatalogs[provider];
+                          const error = catalogErrors[provider];
+                          if (!error && !other?.version) return null;
+                          return (
+                            <div className="settings-row-desc" role="status" key={provider}>
+                              {provider === "codex" ? "Codex" : "Claude Code"} · {error ?? `CLI ${other?.version} · ${other?.models.length}개 모델`}
+                            </div>
+                          );
+                        })}
+                        <div className="settings-row-desc">새 CLI는 다음 대화 요청부터 적용됩니다.</div>
+                      </div>
+                    )}
                     <select
                       className="api-key-input mono"
                       value={
@@ -4659,7 +4710,8 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
                       disabled={currentProvider.id === "codex" && codexModelMode === "auto"}
                       style={{ width: "100%", padding: "8px 10px" }}
                     >
-                      {currentProvider.models.map((m) => (
+                      {providerModelOptions(currentProvider.id, chatProvider === currentProvider.id
+                        ? chatModel : defaultModelOf(currentProvider.id)).map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.label}
                         </option>

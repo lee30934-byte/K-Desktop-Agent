@@ -11,6 +11,8 @@
  * 앱 화면 · Rust · 사이드카 세 곳이 같은 단계 목록을 쓴다. 이 파일이 화면 쪽 정본이다.
  */
 
+import { modelCatalogEntry } from "./modelCatalog";
+
 export const REASONING_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
 
@@ -57,11 +59,16 @@ export function normalizeStoredEffort(v: string | null | undefined): ReasoningLe
 export function levelsForModel(model: string | null | undefined): readonly ReasoningLevel[] {
   const id = (model ?? "").trim().toLowerCase();
   if (!id || id === "default" || id === "auto") return NO_ULTRA;
+  const available = modelCatalogEntry("codex", id)?.reasoningLevels;
+  const supported = available && REASONING_LEVELS.filter((level) => available.includes(level));
+  if (supported?.length) return supported;
   return MODEL_LEVELS[id]?.levels ?? LEGACY;
 }
 
 export function defaultLevelForModel(model: string | null | undefined): ReasoningLevel | undefined {
   const id = (model ?? "").trim().toLowerCase();
+  const reported = modelCatalogEntry("codex", id)?.defaultReasoningLevel;
+  if (isReasoningLevel(reported)) return reported;
   return MODEL_LEVELS[id]?.defaultLevel;
 }
 

@@ -100,10 +100,11 @@ const ok = (c, m) => { if (c) { pass++; console.log(`✅ ${m}`); } else { fail++
   const bodyOf = (file) => cands.find(c => c.file === file)?.body ?? "";
   ok(estimateInjectionBytes(selected.full, selected.index, bodyOf) <= INJECT_BUDGET_BYTES,
     "긴 본문 4개만으로 cap을 넘겨도 실제 선택 결과는 예산 이내");
-  ok(selected.full.length === 3 && selected.index[0]?.file === ranked[3]?.file,
-    "예산 초과 시 네 번째 본문을 첫 요약으로 내려 순위와 회상을 보존");
-  ok(selected.index.length > 0 && selected.index.length <= INJECT_INDEX_K,
-    "본문 크기 때문에 관련 인덱스 전체가 사라지지 않는다");
+  ok(selected.full.length >= 1 && selected.full.length < 4 &&
+    selected.index[0]?.file === ranked[selected.full.length]?.file,
+    "예산이 부족하면 우선순위가 낮은 본문을 요약으로 바꾸고 순위를 유지한다");
+  ok(selected.full.length + selected.index.length === ranked.length,
+    "요약으로 내리면 예산 안에서 검색된 관련 항목을 모두 유지한다");
 }
 
 // ── 3. 실데이터 회상 + 음성 대조 ───────────────────────────────────

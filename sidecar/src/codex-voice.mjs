@@ -31,7 +31,7 @@ export class CodexVoiceSession {
     // v0.7.86 — 음성 세션도 KDA 도구와 겹치는 Codex 내장 기능을 끄고 시작 (codex-features.mjs).
     this.process = spawnProcess(codex, codexAppServerArgs(), {
       cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'],
-      shell: process.platform === 'win32', windowsHide: true,
+      shell: process.platform === 'win32' && !codex.toLowerCase().endsWith('.exe'), windowsHide: true,
     });
     this.process.on('error', () => this.fail('Codex 음성 프로세스를 시작하지 못했습니다. CLI 설치·로그인을 확인하세요.'));
     this.process.on('close', () => { if (!this.closed) this.fail('Codex 음성 연결이 종료됐습니다. 명령을 자동 재전송하지 않습니다.'); });
@@ -166,6 +166,7 @@ export class VoiceHost {
   current = null;
   catalog = null;
   constructor(codex, emit, Session = CodexVoiceSession) { this.codex = codex; this.emit = emit; this.Session = Session; }
+  resolveCli() { return typeof this.codex === 'function' ? this.codex() : this.codex; }
   receive(msg) {
     if (!['voice_list', 'voice_start', 'voice_stop', 'voice_reply', 'voice_speak', 'voice_extend'].includes(msg.type)) return false;
     const valid = typeof msg.sessionId === 'string' && /^[\w-]{20,80}$/.test(msg.sessionId);
@@ -174,7 +175,7 @@ export class VoiceHost {
       // Share one read-only process across simultaneous callers; no realtime call starts.
       if (!this.catalog) {
         this.catalog = Promise.resolve().then(async () => {
-          const session = new this.Session(this.codex, () => {});
+          const session = new this.Session(this.resolveCli(), () => {});
           try { return await session.listVoices(); } finally { session.close(); }
         }).finally(() => { this.catalog = null; });
       }
@@ -236,7 +237,7 @@ export class VoiceHost {
       if (event.kind === 'error') this.dispose();
     };
     try {
-      entry.session = new this.Session(this.codex, publish);
+      entry.session = new this.Session(this.resolveCli(), publish);
       // Also limits a disconnected frontend that cannot send stop.
       this.armExpiry(entry);
       publish({ kind: 'lease', expiresAt: entry.expiresAt });

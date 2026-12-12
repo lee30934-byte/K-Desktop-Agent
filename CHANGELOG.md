@@ -1,3 +1,12 @@
+## [0.7.95] - 2026-12-12
+
+### Added
+- Update the Codex and Claude Code CLIs and refresh their model lists with one button. KDA checks the official package versions, installs into its own versioned folders, and starts using each new CLI after its model list loads successfully.
+- Use current CLI model lists in Settings and conversation menus. Keep existing model selections and retain the last working CLI and model list if an update fails. New requests use the validated CLI and running requests keep their current process.
+
+### Fixed
+- Keep more relevant memory summaries within the existing prompt budget when long pitfall bodies compete for space.
+
 ## [0.7.94] - 2026-12-03
 
 ### Changed

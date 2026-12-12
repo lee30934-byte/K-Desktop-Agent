@@ -6,6 +6,8 @@ mod media_preview;
 mod execution_recovery;
 mod kpersonal_upgrade;
 mod install_integrity;
+mod model_catalog;
+use model_catalog::{managed_executable, update_cli_and_models};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -704,6 +706,9 @@ fn hide_main_window(app: AppHandle) -> Result<(), String> {
 /// K 의 PC 처럼 `claude` 가 PATH 에 없는 환경이 실재하므로 npm 글로벌 설치 위치를
 /// 먼저 탐색하고, 전부 없을 때만 PATH 이름으로 fallback 한다.
 fn claude_cli_path() -> String {
+    if let Some(cli) = managed_executable("claude") {
+        return cli.to_string_lossy().into_owned();
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let candidates = [
             format!("{}\\npm\\claude.cmd", appdata),
@@ -4105,6 +4110,9 @@ async fn open_external_webview(
 
 /// Codex CLI 가 PATH 에 있는지.
 fn codex_cli_path() -> Option<String> {
+    if let Some(cli) = managed_executable("codex") {
+        return Some(cli.to_string_lossy().into_owned());
+    }
     // Windows: codex.cmd, codex.ps1, codex.exe 순으로 시도.
     // npm 글로벌 install 위치는 보통 %APPDATA%/npm 안에 codex.cmd 가 있음.
     let appdata = std::env::var("APPDATA").ok()?;
@@ -4127,8 +4135,14 @@ async fn codex_login() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/c", "codex.cmd", "login"])
+        let cli = codex_cli_path().ok_or("Codex CLI를 찾을 수 없습니다.")?;
+        let mut command = std::process::Command::new("cmd");
+        if cli.ends_with(".exe") {
+            command = std::process::Command::new(&cli);
+        } else {
+            command.args(["/c", &cli]);
+        }
+        command.arg("login")
             .creation_flags(0x08000000)
             .spawn()
             .map_err(|e| format!("codex login spawn 실패: {}", e))?;
@@ -4619,10 +4633,14 @@ async fn codex_oneshot(prompt: String, model: Option<String>, timeout_secs: Opti
     let work = std::env::temp_dir().join("kda-codex-oneshot");
     let _ = std::fs::create_dir_all(&work);
     let out_file = work.join(format!("last-{}.txt", uuid::Uuid::new_v4()));
-    let mut cmd = Command::new("cmd");
-    cmd.arg("/c")
-        .arg(&codex)
-        .args(["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-m", &model])
+    let mut cmd = if codex.ends_with(".exe") {
+        Command::new(&codex)
+    } else {
+        let mut command = Command::new("cmd");
+        command.args(["/c", &codex]);
+        command
+    };
+    cmd.args(["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-m", &model])
         .args(["-c", "model_reasoning_effort=\"low\""])
         .arg("--output-last-message")
         .arg(&out_file)
@@ -4673,10 +4691,15 @@ async fn codex_register_mcp(name: Option<String>) -> Result<String, String> {
         .map_err(|e| format!("K-Personal MCP server.py 없음: {}", e))?;
     let mcp_server_str = mcp_server.to_string_lossy().to_string();
     // Phase 23: Windows 콘솔 창 hide.
-    let mut cmd = Command::new("cmd");
+    let codex = codex_cli_path().ok_or("Codex CLI를 찾을 수 없습니다.")?;
+    let mut cmd = if codex.ends_with(".exe") {
+        Command::new(&codex)
+    } else {
+        let mut command = Command::new("cmd");
+        command.args(["/c", &codex]);
+        command
+    };
     cmd.args([
-        "/c",
-        "codex.cmd",
         "mcp",
         "add",
         &mcp_name,
@@ -5871,6 +5894,7 @@ pub fn run_with_options(start_minimized: bool) {
             get_shell_thumbnail,
             codex_login,
             codex_login_status,
+            update_cli_and_models,
             codex_register_mcp,
             codex_fetch_usage,
             // Phase 135 — Gemini CLI 구독 OAuth 내장 로그인

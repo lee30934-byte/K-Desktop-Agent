@@ -25,6 +25,7 @@ import { useUiLayout } from "../utils/useUiLayout";
 // Phase 144 (v0.7.20) — W1 대화별 엔진 라벨/선택지 (App 과 동일 source)
 import { providerLabel, PINNABLE_PROVIDERS } from "../providerResolve";
 import { providerModelOptions } from "./Settings";
+import { useModelCatalogs } from "../modelCatalog";
 
 // Phase 32 — 색상/아이콘 picker 의 사전 정의 팔레트
 const COLOR_PALETTE: Array<{ key: string; value: string | null; label: string }> = [
@@ -179,6 +180,7 @@ function Sidebar({
   const { isO2 } = useUiLayout();
   const railMode = isO2 && rail;
   // o2 내비 '🔍 검색' — 누르면 같은 자리에서 입력창으로 펼침
+  useModelCatalogs();
   const [searchOpen, setSearchOpen] = useState(false);
   // v0.7.86 UI 8단계 — o2 의 백업·가져오기는 설정 › 데이터·백업 › 대화 백업으로 옮겼다 (classic 은 아래 details 그대로)
   // 제목 inline edit (대화/폴더 공용)
@@ -1514,7 +1516,7 @@ function Sidebar({
             <>
               <div className="picker-label" style={{ marginTop: 8 }}>이 대화의 모델</div>
               <div style={{ maxHeight: 220, overflowY: "auto" }}>
-                {[{ id: null as string | null, label: "엔진 기본 모델 따름" }, ...providerModelOptions(current)].map((m) => {
+                {[{ id: null as string | null, label: "엔진 기본 모델 따름" }, ...providerModelOptions(current, conv?.model)].map((m) => {
                   const active = (conv?.model ?? null) === m.id;
                   return (
                     <button

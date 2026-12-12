@@ -1,5 +1,6 @@
 import { BrowserHostClient, type BrowserAction } from "./browserHost.js";
 import { VoiceHost } from "./codex-voice.mjs";
+import { managedCli } from "./managedCli.js";
 import { MobileHost } from "./mobile-host.js";
 import { runBrowserTurn } from "./browserProvider.js";
 /**
@@ -3511,6 +3512,7 @@ async function materializeAttachments(
 
 // ─── Claude Code CLI 경로 (Max 구독 OAuth) ─────────────
 async function handleViaClaudeCLI(msg: UserMessage): Promise<void> {
+  const cli = managedCli("claude") ?? CLAUDE_CLI;
   if (process.env.KDA_STDIN_TRACE) {
     emit({ type: "log", level: "info", message: `[stdin-trace] handleViaClaudeCLI enter id=${msg.id} attachments=${msg.attachments?.length ?? 0}` });
   }
@@ -3841,7 +3843,7 @@ async function handleViaClaudeCLI(msg: UserMessage): Promise<void> {
   //   2. FAIL  (≥7800): spawn 안 함, error 이벤트로 명확히 표면화 + 인자별 길이 dump
   //   3. cmd.exe 8191 자체 한계 — FAIL 임계치가 마진 포함이라 사실상 도달 안 함
   const argsTotalLen =
-    CLAUDE_CLI.length + args.reduce((acc, a) => acc + a.length + 3, 0); // +3 = " " + 양쪽 quote 여유
+    cli.length + args.reduce((acc, a) => acc + a.length + 3, 0); // +3 = " " + 양쪽 quote 여유
   const ARGS_WARN_THRESHOLD = 6500;
   const ARGS_FAIL_THRESHOLD = 7800;  // 8191 - 391 마진 (cmd /d /s /c, 환경변수 inheritance 등)
 
@@ -3925,9 +3927,9 @@ async function handleViaClaudeCLI(msg: UserMessage): Promise<void> {
     // hook 스크립트(preToolUse-overwriteGuard.mjs) 가 자식 자식 프로세스로 실행되므로
     // 권한 정책 정보는 환경변수로 전파한다 (Claude CLI → hook 으로 자동 상속됨).
     turnLifecycle.assertRunning(msg.id);
-    const proc = spawn(CLAUDE_CLI, args, {
+    const proc = spawn(cli, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      shell: true,
+      shell: !cli.toLowerCase().endsWith(".exe"),
       // Windows: shell:true 면 cmd.exe 경유 → windowsHide 없으면 턴마다 콘솔 창 깜빡임.
       windowsHide: true,
       env: {
@@ -5058,7 +5060,7 @@ async function handleViaCodexCLI(msg: UserMessage): Promise<void> {
       });
       proc.stdin.write(JSON.stringify({
         type: "start",
-        codex: CODEX_CLI,
+        codex: managedCli("codex") ?? CODEX_CLI,
         essentialApprovals: process.env.KDA_ESSENTIAL_APPROVALS !== "0",
         prompt: promptWithHistory,
         threadId: effectiveAgentId ?? null,
@@ -7111,7 +7113,7 @@ const rl = readline.createInterface({
 
 const browserHost = new BrowserHostClient(rawEmit);
 const mobileHost = new MobileHost(rawEmit, message => { voiceHost.receive(message); });
-const voiceHost = new VoiceHost(CODEX_CLI, event => { mobileHost.publishVoice(event); rawEmit(event); });
+const voiceHost = new VoiceHost(() => managedCli("codex") ?? CODEX_CLI, event => { mobileHost.publishVoice(event); rawEmit(event); });
 rl.on("line", (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;

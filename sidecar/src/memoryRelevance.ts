@@ -478,7 +478,7 @@ export function scorePitfallsV2(
 // ⚠ 골든셋 n=13 이라 92.3% 와 100% 의 차이는 **단 1건**이다. 이 소수점에 과적합하지 말 것.
 export const INJECT_FULL_K = Number(process.env.KDA_MEM_FULL_K ?? 4);
 /** Tier B — 한 줄 인덱스로 알릴 개수 (Tier A 제외하고 이만큼 더). */
-export const INJECT_INDEX_K = Number(process.env.KDA_MEM_INDEX_K ?? 45);
+export const INJECT_INDEX_K = Number(process.env.KDA_MEM_INDEX_K ?? 80);
 /**
  * v0.7.50 — pitfall 주입 바이트 예산 (Tier A 본문 + Tier B 한 줄). 종전엔 개수(4+45)만 고정이라
  * 메모리가 늘면 예산을 넘었다 (2026-10-23 실측 24.1KB > 24KB, memory 849개). 넘으면 Tier B 를
@@ -630,10 +630,14 @@ export function selectPitfallInjection(
   const scored = scorePitfallsV2(candidates, query, index);
   const full = scored.slice(0, fullK);
   const tierB = scored.slice(fullK, fullK + indexK);
-  // Full bodies can exceed the budget on their own (4*6000 + headers > 24 KiB).
-  // Preserve lower-ranked recall as summaries instead of discarding every index entry.
+  // Keep the top body and prefer ranked summaries to lower-ranked full bodies
+  // when the two tiers compete for the same budget.
   const bodies = new Map(candidates.map((c) => [c.file, c.body]));
   const bodyOf = (file: string) => bodies.get(file) ?? "";
+  while (full.length > 1 && estimateInjectionBytes(full, tierB, bodyOf) > INJECT_BUDGET_BYTES) {
+    tierB.unshift(full.pop()!);
+    tierB.splice(indexK);
+  }
   while (full.length > 0 && estimateInjectionBytes(full, [], bodyOf) > INJECT_BUDGET_BYTES) {
     tierB.unshift(full.pop()!);
   }

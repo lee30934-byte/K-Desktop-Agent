@@ -110,6 +110,7 @@ import { loadedMessagesSufficeForHistory, prependOlder, type ViewCursor } from "
 // Phase 144 (v0.7.20) — provider 결정 순수 로직 (전역/대화별 폴백 단일 지점)
 import { resolveProviderSettings, providerLabel } from "./providerResolve";
 import { clampEffortForModel, normalizeStoredEffort } from "./reasoningEffort";
+import { isCatalogProvider, modelCatalogEntry, useModelCatalogs } from "./modelCatalog";
 import { chooseCodexAutoModel, shouldAutoSelectCodexModel } from "./codexAutoModel";
 // Phase 145 (v0.7.22) — 폴더 지침/프로필/첨부 결정 순수 로직 (모든 send 경로 공용)
 import {
@@ -1270,7 +1271,11 @@ export default function App() {
   // Phase 111.2 (v0.6.62) — K 정정: "Opus 5.7 같은건 없어". 기본 모델 = Opus 4.8.
   // claude(Max) 의 model="default" 는 Claude CLI 가 자동 선택 (CLI 가 알아서 최신).
   // claude-opus-4-8 명시 선택은 그대로 4.8 표시.
+  const catalogs = useModelCatalogs();
+  const activeCatalogModel = isCatalogProvider(activeProvider) && catalogs[activeProvider]
+    ? modelCatalogEntry(activeProvider, activeModelId) : undefined;
   const currentModelLabel = useMemo(() => {
+    if (activeCatalogModel) return activeCatalogModel.label;
     if (activeProvider === "claude") {
       // 주의: 아래는 === 비교라 "claude-opus-5" 가 "claude-opus-5-5" 를 가리지 않는다.
       // startsWith 로 바꾸면 5.5 가 5 로 오표시되므로 바꾸지 말 것.
@@ -1281,7 +1286,7 @@ export default function App() {
       if (!activeModelId || activeModelId === "default") return "Claude CLI auto";
     }
     return activeModelId || "default";
-  }, [activeProvider, activeModelId]);
+  }, [activeProvider, activeModelId, activeCatalogModel]);
 
   // 모델별 컨텍스트 윈도우 분모 — Context % 표시용.
   // - Claude Max default (Claude CLI 자동) : 1M (CLI 가 알아서 선택, 보수적으로 1M 가정)
@@ -1317,6 +1322,9 @@ export default function App() {
       };
     }
     const id = (activeModelId || "").toLowerCase();
+    if (activeCatalogModel?.contextWindow) {
+      return { tokens: activeCatalogModel.contextWindow, source: `${activeCatalogModel.label} (CLI 카탈로그)` };
+    }
 
     // Codex 0.165 model catalog: both GPT-6.1 models default to 500K.
     // Runtime-reported limits above remain authoritative (including overrides).
@@ -1393,7 +1401,7 @@ export default function App() {
 
     // 안전 fallback ⚠ — K 의 다른 PC 가 여기 떨어지면 비정상 부풀음
     return { tokens: 200_000, source: `⚠ 매칭 실패 (model="${activeModelId || "unset"}") → 200K fallback` };
-  }, [activeProvider, activeModelId, runtimeModelMaxTokens]);
+  }, [activeProvider, activeModelId, activeCatalogModel, runtimeModelMaxTokens]);
   const currentModelMaxTokens = currentModelMaxTokensInfo.tokens;
 
   // ─── Phase 15.5 — Codex usage polling ────────────────────
