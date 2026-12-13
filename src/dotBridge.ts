@@ -2,9 +2,11 @@ export interface DotRequest {
   id: string; session: string; conversationId: string;
   action: "status" | "send" | "stop"; createdAt: number;
   text?: string; mode?: "steer" | "queue";
+  projectId?: string; expectedTurnId?: string;
 }
 export interface DotHandlers {
   canSend?(request: DotRequest): boolean;
+  scoped?(request: DotRequest): Promise<unknown>;
   status(id: string): Promise<unknown>;
   send(id: string, text: string, mode: "steer" | "queue"): Promise<void>;
   stop(id: string): Promise<void>;

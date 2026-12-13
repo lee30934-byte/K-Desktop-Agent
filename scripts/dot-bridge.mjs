@@ -12,7 +12,7 @@ async function read(file) { return JSON.parse(await fs.readFile(file, 'utf8')); 
 export async function connect(root) {
   if (!root || !path.isAbsolute(root)) throw new Error('Use --root with the exact absolute DOT connection path shown in KDA.');
   const c = await read(path.join(root, 'connection.json'));
-  if (!c.enabled || !uuid.test(c.session) || !uuid.test(c.conversationId)) throw new Error('KDA DOT connection is disabled. Pair a conversation in KDA.');
+  if (!c.enabled || !uuid.test(c.session) || !(c.conversationId === "*" || uuid.test(c.conversationId))) throw new Error('KDA DOT connection is disabled. Pair a conversation in KDA.');
   if (!Number.isFinite(c.heartbeatMs) || Date.now() - c.heartbeatMs > 5000 || c.heartbeatMs > Date.now() + 2000) throw new Error('KDA connection is offline/stale. No command sent.');
   return c;
 }
@@ -29,15 +29,20 @@ export async function receipt(root, session, id) {
 }
 export async function request(root, input, { timeoutMs = 35_000 } = {}) {
   const c = await connect(root);
-  const { action, text, mode = 'steer' } = input;
+  const { action, text, mode = c.conversationId === '*' ? 'queue' : 'steer' } = input;
   if (!['status', 'send', 'stop'].includes(action)) throw new Error('Unsupported action');
-  const conversationId = input.conversationId ?? (action === 'status' ? c.conversationId : null);
-  if (conversationId !== c.conversationId) throw new Error('Explicit conversationId must match the conversation paired in KDA.');
+  const scoped = c.conversationId === "*";
+  const conversationId = input.conversationId ?? (!scoped && action === 'status' ? c.conversationId : null);
+  if (scoped) {
+    if (!uuid.test(conversationId ?? '') || !uuid.test(input.projectId ?? '')) throw new Error('Exact project and conversation id required.');
+    if (action === 'stop' && !uuid.test(input.expectedTurnId ?? '')) throw new Error('Exact active turn id required.');
+    if (action === 'send' && mode !== 'queue') throw new Error('Project start does not steer an existing task.');
+  } else if (conversationId !== c.conversationId) throw new Error('Explicit conversationId must match the paired conversation.');
   const id = input.id ?? (action === 'status' ? randomUUID() : null);
   if (!uuid.test(id ?? '')) throw new Error('Mutation requires a stable UUID request id. Reuse it on inspection; never auto-repeat with a new id.');
   if (action !== 'status' && input.session !== c.session) throw new Error('Explicit session must match status. Connection changed; inspect old receipt before considering new work.');
   if (action === 'send' && (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 12_000 || !['steer','queue'].includes(mode))) throw new Error('Invalid text or mode');
-  const payload = { id, session: c.session, conversationId, action, ...(action === 'send' ? { text, mode } : {}) };
+  const payload = { id, session: c.session, conversationId, action, ...(scoped ? { projectId: input.projectId, ...(action === 'stop' ? { expectedTurnId: input.expectedTurnId } : {}) } : {}), ...(action === 'send' ? { text, mode } : {}) };
   const file = path.join(root, c.session, `${id}.request.json`);
   // Publish atomically using an exclusive hard link. Existing request ids cannot be overwritten.
   const temp = path.join(root, c.session, `${id}.${randomUUID()}.tmp`);
@@ -84,7 +89,7 @@ export async function rpc(root, msg) {
     else {
       const action={kda_status:'status',kda_send:'send',kda_stop:'stop'}[name];
       if (!action) throw new Error('Unknown tool');
-      value=await request(root,{action,session:a.session,conversationId:a.conversationId,id:a.requestId,text:a.text,mode:a.mode});
+      value=await request(root,{action,session:a.session,conversationId:a.conversationId,id:a.requestId,projectId:a.projectId,expectedTurnId:a.expectedTurnId,text:a.text,mode:a.mode});
     }
     return {...base,result:{content:[{type:'text',text:JSON.stringify(value)}],isError:!value.ok || value.result?.state==='failed'}};
   } catch(e) {return {...base,result:{content:[{type:'text',text:String(e.message ?? e)}],isError:true}};}
@@ -103,9 +108,10 @@ async function main() {
     }
     return;
   }
+  if(command==='connection') { const c=await connect(root);console.log(JSON.stringify({session:c.session,scoped:c.conversationId==='*'}));return; }
   if(command==='receipt') {console.log(JSON.stringify(await receipt(root,opts.session,opts.id)));return;}
   const text=opts['text-file'] ? await fs.readFile(opts['text-file'],'utf8') : opts.text;
-  const value=await request(root,{action:command,session:opts.session,conversationId:opts.conversation,id:opts.id,text,mode:opts.mode});
+  const value=await request(root,{action:command,session:opts.session,conversationId:opts.conversation,projectId:opts.project,expectedTurnId:opts.turn,id:opts.id,text,mode:opts.mode});
   console.log(JSON.stringify(value));if(!value.ok || value.result?.state==='failed') process.exitCode=2;
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {

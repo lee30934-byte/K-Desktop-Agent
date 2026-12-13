@@ -51,6 +51,22 @@ export const EMPTY_FOLDER_CONTEXT: ResolvedFolderContext = {
   didAttachFolderId: null,
 };
 
+export function resolveAutomationFolderContext(
+  conv: ConversationFolderState | null | undefined,
+  folder: FolderInstructionSource | null | undefined,
+  options?: { allowAttachments?: boolean; expectedFolderId?: string },
+): ResolvedFolderContext {
+  if (!conv) throw new Error("project_context_unavailable");
+  if (options?.expectedFolderId !== undefined &&
+      (!options.expectedFolderId.trim() || conv.folderId !== options.expectedFolderId)) {
+    throw new Error("project_binding_changed");
+  }
+  // A known unfiled conversation is different from a missing folder record.
+  if (conv.folderId === null) return { ...EMPTY_FOLDER_CONTEXT };
+  if (!conv.folderId?.trim() || !folder) throw new Error("project_folder_unavailable");
+  return resolveFolderContext(conv, folder, options);
+}
+
 function cleanText(v: string | null | undefined): string | undefined {
   if (typeof v !== "string") return undefined;
   return v.trim().length > 0 ? v : undefined;

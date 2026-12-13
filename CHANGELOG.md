@@ -1,3 +1,10 @@
+## [0.7.96] - 2026-12-13
+
+### Added
+- Add an optional all-project Dot connection with project-scoped status, start and stop. Enable it separately on each PC. Existing single-conversation pairing still ends on restart.
+- Restore opted-in all-project connections when O2 starts. Turning the connection off stays off after restart. Each restart creates a new local session and never replays commands from the previous one.
+- Keep Dot commands local to the connected PC. Project commands require an exact project and conversation; stopping also requires the current turn. No change to Telegram delivery.
+
 ## [0.7.95] - 2026-12-12
 
 ### Added

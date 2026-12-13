@@ -187,9 +187,16 @@ const near = (marker, back, fwd) => {
 
 check(
   "① 직접 입력 경로",
-  /const folderCtx = await buildFolderContext\(convId, \{ allowAttachments: true \}\);/.test(appCode) &&
+  /const folderCtx = await buildFolderContext\(convId, scoped\s*\? \{ allowAttachments: false, automated: true, expectedFolderId: scoped\.projectId \}\s*:\s*\{ allowAttachments: true \}\);/.test(appCode) &&
     /^\s*folderSystemPrompt,$/m.test(appCode),
 );
+{
+  const body = near("scoped: async r =>", 0, 3600);
+  check("Dot scope verifies folder ownership without automatic attachments",
+    /await buildFolderContext\(id, \{ allowAttachments: false, automated: true, expectedFolderId: projectId \}\)/.test(body) &&
+      /dot_bridge_info/.test(body) && /scope\.session !== r\.session/.test(body) &&
+      body.indexOf("dot_bridge_info") < body.indexOf("await requestConversationStop"));
+}
 {
   const body = near("const sendTelegramTurn", 0, 6000);
   check("② 텔레그램 경로",

@@ -34,7 +34,15 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
             outcome = ({ submitted: "전달됨", stopped: "정지 확인", failed: "실패", cancelled: "취소됨", unknown: "결과 미확인" } as Record<string, string>)[state ?? ""] ?? "상태 조회";
             return reply(result);
           };
-          void dispatcher.current!.dispatch(r).then(report, e => {
+          const job = r.projectId && latest.current.scoped
+            ? (async () => {
+                const state = await invoke<Info>("dot_bridge_info");
+                if (!state.enabled || state.session !== r.session || state.conversationId !== "*") throw Error("Project connection changed");
+                if (Date.now() - r.createdAt > 15000 || r.createdAt > Date.now() + 2000) throw Error("Expired project request");
+                return latest.current.scoped!(r);
+              })()
+            : dispatcher.current!.dispatch(r);
+          void job.then(report, e => {
             if (!closed) setError(String(e));
             return report({ state: "failed", error: String(e) });
           })
@@ -45,9 +53,9 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
     }, 500);
     return () => { closed = true; window.clearInterval(timer); };
   }, []);
-  async function pair(id: string | null) {
+  async function pair(id: string | null, allProjects = false) {
     setBusy(true); setError("");
-    try { setInfo(await invoke<Info>("dot_bridge_pair", { conversationId: id })); }
+    try { setInfo(await invoke<Info>("dot_bridge_pair", { conversationId: id, allProjects })); }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
@@ -55,9 +63,10 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
     <summary>DOT 연결 · {info?.enabled ? "켜짐" : "꺼짐"}</summary>
     <p>ChatGPT DOT이 지정한 대화에 지시를 보내고 결과를 조회합니다. 음성통화는 ChatGPT에서 사용합니다.</p>
     <button disabled={busy || !conversationId || info === null || info.enabled} onClick={() => void pair(conversationId)}>현재 대화 연결</button>{" "}
+    <button disabled={busy || info === null || info.enabled} onClick={() => void pair(null, true)}>전체 프로젝트 연결</button>{" "}
     <button disabled={busy || !info?.enabled} onClick={() => void pair(null)}>연결 끄기</button>
-    {info?.enabled && <p>연결 대화: {info.conversationId} · 탭을 바꿔도 연결 대상은 유지됩니다. 앱 재시작 후 다시 연결하세요.</p>}
-    {info?.enabled && <><p>DOT의 연결 PC 작업에 아래 상태 조회 명령을 전달하세요.</p>
+    {info?.enabled && <p>연결 대화: {info.conversationId === "*" ? "전체 프로젝트" : info.conversationId} · 탭을 바꿔도 연결 대상은 유지됩니다. {info.conversationId === "*" ? "앱을 재시작하면 자동으로 연결됩니다. 끄면 자동 연결도 멈춥니다." : "앱 재시작 후 다시 연결하세요."}</p>}
+    {info?.enabled && info.conversationId !== "*" && <><p>DOT의 연결 PC 작업에 아래 상태 조회 명령을 전달하세요.</p>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{`node "${info.adapterPath}" status --root "${info.root}"`}</pre>
       <p>연결 끄기는 새 명령을 차단합니다. 실행 중인 작업은 별도로 정지하세요.</p></>}
     {info && <p>연결 경로: <code style={{ overflowWrap: "anywhere" }}>{info.root}</code></p>}

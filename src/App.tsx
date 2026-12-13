@@ -115,6 +115,7 @@ import { chooseCodexAutoModel, shouldAutoSelectCodexModel } from "./codexAutoMod
 // Phase 145 (v0.7.22) — 폴더 지침/프로필/첨부 결정 순수 로직 (모든 send 경로 공용)
 import {
   resolveFolderContext,
+  resolveAutomationFolderContext,
   EMPTY_FOLDER_CONTEXT,
   type ResolvedFolderContext,
 } from "./folderContext";
@@ -2977,8 +2978,17 @@ export default function App() {
     stopWaitersRef.current.delete(turnId);
     for (const waiter of waiters) { window.clearTimeout(waiter.timer); waiter.resolve(); }
   });
-  const requestConversationStop = useStableCallback(async (conversationId: string) => {
+  const requestConversationStop = useStableCallback(async (conversationId: string, expectedTurnId?: string) => {
     const control = conversationTurnGateRef.current;
+    if (expectedTurnId && (!control.isActive(conversationId) || control.runs.get(conversationId)?.turnId !== expectedTurnId)) {
+      throw new Error("project turn changed; no stop performed");
+    }
+    if (expectedTurnId) {
+      dotStoppedAtRef.current.set(conversationId, Date.now());
+      stopGenerationRef.current.set(conversationId, (stopGenerationRef.current.get(conversationId) ?? 0) + 1);
+      autoResumeTaskQueueRef.current = autoResumeTaskQueueRef.current.filter(entry => entry.task.conversation_id !== conversationId);
+      setPendingLongTaskAutoResume(prev => prev?.task.conversation_id === conversationId ? null : prev);
+    }
     control.pause(conversationId);
     const turnId = control.stopping(conversationId);
     syncControl();
@@ -3054,13 +3064,29 @@ export default function App() {
     });
   });
 
-  const handleSendMessage = useStableCallback(async (text: string, files?: FileAttachment[], options?: { conversationId?: string; fromQueue?: string; mode?: SendMode }) => {
+  const handleSendMessage = useStableCallback(async (text: string, files?: FileAttachment[], options?: { conversationId?: string; fromQueue?: string; mode?: SendMode;
+      scoped?: { projectId: string; session: string; createdAt: number; expiresAt: number; submitted(turnId: string): void } }) => {
     if (recoveringExecutionRef.current) throw new Error("실행 엔진 복구 중입니다. 잠시 후 다시 시도하세요.");
     const targetId = options?.conversationId ?? activeConversationIdRef.current;
+    const scoped = options?.scoped;
+    const verifyScoped = async (id: string) => {
+      if (!scoped) return;
+      const scope = await invoke<{ enabled: boolean; session: string; conversationId: string }>("dot_bridge_info");
+      const c = await getConversationFolderState(id);
+      if (!scope.enabled || scope.session !== scoped.session || scope.conversationId !== "*"
+        || c?.folderId !== scoped.projectId || Date.now() >= scoped.expiresAt
+        || scoped.createdAt <= Math.max(dotGlobalStopAtRef.current, dotStoppedAtRef.current.get(id) ?? 0)) {
+        throw Error("project binding changed, expired, or was superseded by a stop");
+      }
+    };
+    if (scoped && (!options?.conversationId || !targetId)) throw Error("exact conversation required");
     // v0.7.57 — K 의 실제 메시지가 오면 그 대화의 자동 이어가기 연속 카운터 reset.
     if (targetId && !isAutoContinueMessage(text)) autoContinueChainRef.current.reset(targetId);
     const sendGeneration = targetId ? stopGenerationRef.current.get(targetId) ?? 0 : 0;
     const allStopGeneration = allStopGenerationRef.current;
+    const canRunScoped = () => !scoped || (Date.now() < scoped.expiresAt && allStopGenerationRef.current === allStopGeneration &&
+      (stopGenerationRef.current.get(targetId!) ?? 0) === sendGeneration);
+    if (scoped) await verifyScoped(targetId!);
     const mode = options?.mode ?? "queue";
     const sourceMessages = !options?.fromQueue && targetId === activeConversationIdRef.current ? [...messagesRef.current] : null;
     const settingsSnapshot = options?.fromQueue ? draftSendSettingsRef.current.get(options.fromQueue) ?? await buildSendSettings(targetId ?? undefined, text) : await buildSendSettings(targetId ?? undefined, text);
@@ -3086,6 +3112,7 @@ export default function App() {
     // 단일 frontend fix 로 CLI / Codex / REST 모든 path 영향 — sidecar 의 summarizeToolItem
     // 이 세 path 공통 함수라.
     const askPending = askUserQuestionStateRef.current;
+    if (scoped && askPending?.conversationId === targetId) throw Error("pending O2 question must be answered separately");
     if (askPending?.awaitingFreeForm && targetId === activeConversationIdRef.current && askPending.conversationId === targetId) {
       const currentQ = askPending.questions[askPending.currentIndex];
       // Phase 68: ToolMessage.toolOutput 박기 (history 합성의 진짜 path)
@@ -3118,6 +3145,7 @@ export default function App() {
 
     const control = conversationTurnGateRef.current;
     if (targetId && control.isActive(targetId)) {
+      if (scoped) throw Error("conversation already has an active task");
       if (options?.fromQueue) return;
       const item: PendingSend = { id: crypto.randomUUID(), conversationId: targetId, text, files, queuedAt: Date.now(), mode };
       control.enqueue(item);
@@ -3192,7 +3220,13 @@ export default function App() {
     };
 
     if (allStopGenerationRef.current !== allStopGeneration || (stopGenerationRef.current.get(convId) ?? 0) !== sendGeneration) return;
+    if (scoped) {
+      await verifyScoped(convId);
+      if (control.allPaused || (control.queues.get(convId)?.length ?? 0) > 0
+        || !canRunScoped()) throw Error("conversation paused, busy, or request superseded");
+    }
     if (!claimConversationTurn(convId, turnId)) {
+      if (scoped) throw Error("conversation already has an active task");
       if (!options?.fromQueue) control.enqueue({ id: crypto.randomUUID(), conversationId: convId, text, files, queuedAt: Date.now(), mode });
       syncControl();
       return;
@@ -3350,7 +3384,9 @@ export default function App() {
       //   결과: 새 대화 첫 send + 폴더 이동 후 첫 send 둘 다 cover. 같은 폴더 재 send 는 skip (토큰 절약).
       // Phase 145 (v0.7.22) — 결정 로직은 buildFolderContext 한 곳에만 있다.
       // 여기(사람 입력)만 지침을 받고 자동 주입 경로는 못 받던 배선 누락을 구조로 막는다.
-      const folderCtx = await buildFolderContext(convId, { allowAttachments: true });
+      const folderCtx = await buildFolderContext(convId, scoped
+        ? { allowAttachments: false, automated: true, expectedFolderId: scoped.projectId }
+        : { allowAttachments: true });
       const folderSystemPrompt = folderCtx.folderSystemPrompt;
       const folderAttachmentPaths = folderCtx.folderAttachmentPaths;
       const projectProfile = folderCtx.projectProfile;
@@ -3389,6 +3425,12 @@ export default function App() {
         await finishStoppedTurn(convId, turnId);
         return;
       }
+      if (scoped) {
+        await verifyScoped(convId);
+        if (control.allPaused || !canRunScoped() || !control.accepts(convId, turnId) || control.runs.get(convId)?.state === "stopping") {
+          throw Error("project request superseded");
+        }
+      }
       await sendOwnedMessage({
         message: (mode === "steer" ? buildSteeringMessage(text) : text) || `[파일 첨부: ${files?.map((f) => f.name).join(", ")}]`,
         id: turnId,
@@ -3404,6 +3446,7 @@ export default function App() {
         ...settingsSnapshot,
       });
 
+      scoped?.submitted(turnId);
       if (mode === "steer") saveControlNotice(convId, "추가 지시 전달됨 · 기존 작업 맥락을 이어서 검토합니다.");
 
       // Phase 109 (v0.6.58) — 폴더 첨부 박은 직후 DB + in-memory state 갱신.
@@ -3505,16 +3548,20 @@ export default function App() {
   const buildFolderContext = useStableCallback(
     async (
       convId?: string | null,
-      options?: { allowAttachments?: boolean },
+      options?: { allowAttachments?: boolean; automated?: boolean; expectedFolderId?: string },
     ): Promise<ResolvedFolderContext> => {
       const id = (convId || "").trim();
-      if (!id || !dbReadyRef.current) return { ...EMPTY_FOLDER_CONTEXT };
+      if (!id || !dbReadyRef.current) {
+        if (options?.automated) throw new Error("project_context_unavailable");
+        return { ...EMPTY_FOLDER_CONTEXT };
+      }
       try {
         const convState = await getConversationFolderState(id);
-        if (!convState?.folderId) return { ...EMPTY_FOLDER_CONTEXT };
-        const folder = await getFolderById(convState.folderId);
+        const folder = convState?.folderId ? await getFolderById(convState.folderId) : null;
+        if (options?.automated) return resolveAutomationFolderContext(convState, folder, options);
         return resolveFolderContext(convState, folder, options);
       } catch (err) {
+        if (options?.automated) throw err;
         // pitfall_js_arg_type_silent_throw — 지침 로드 실패로 turn 을 죽이지 않는다.
         console.warn("[App] 폴더 지침 로드 실패:", err);
         return { ...EMPTY_FOLDER_CONTEXT };
@@ -5957,6 +6004,34 @@ export default function App() {
   const paletteSelectConversation = useStableCallback((id: string) => { void handleSelectConversation(id); });
 
   const assistantHandlers: VoiceHandlers = {
+    scoped: async r => {
+      const id = r.conversationId;
+      const projectId = r.projectId;
+      const expiresAt = r.createdAt + 15000;
+      if (!projectId) throw Error("exact project required");
+      await buildFolderContext(id, { allowAttachments: false, automated: true, expectedFolderId: projectId });
+      // Re-read membership after loading the project metadata; never use activeConversationId.
+      if ((await getConversationFolderState(id))?.folderId !== projectId || Date.now() >= expiresAt) throw Error("project request expired or changed");
+      const control = conversationTurnGateRef.current;
+      const run = control.isActive(id) ? control.runs.get(id) : undefined;
+      if (r.action === "status") return { projectId, conversationId: id, turnId: run?.turnId ?? null,
+        state: run?.state ?? "idle", paused: control.allPaused || control.paused.has(id),
+        queued: control.queues.get(id)?.length ?? 0 };
+      if (r.action === "stop" && r.expectedTurnId) {
+        const scope = await invoke<{ enabled: boolean; session: string; conversationId: string }>("dot_bridge_info");
+        if (!scope.enabled || scope.session !== r.session || scope.conversationId !== "*" || Date.now() >= expiresAt) {
+          throw Error("project connection revoked, changed, or expired; no stop performed");
+        }
+        await requestConversationStop(id, r.expectedTurnId);
+        return { state: "stopped", turnId: r.expectedTurnId };
+      }
+      if (r.action !== "send" || r.mode !== "queue" || !r.text?.trim()) throw Error("invalid project operation");
+      let turnId: string | undefined;
+      await handleSendMessage(r.text, [], { conversationId: id, mode: "queue",
+        scoped: { projectId, session: r.session, createdAt: r.createdAt, expiresAt, submitted: turn => { turnId = turn; } } });
+      if (!turnId) throw Error("no engine submission confirmed; do not retry automatically");
+      return { state: "submitted", turnId };
+    },
     stopAll: async () => { await handleHardStop(); },
     canSend: r => r.createdAt > Math.max(dotGlobalStopAtRef.current, dotStoppedAtRef.current.get(r.conversationId) ?? 0),
     status: async id => {

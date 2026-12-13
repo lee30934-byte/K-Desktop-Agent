@@ -21,32 +21,96 @@ fn descriptor(s: &Session) -> Result<(), String> {
     fs::write(s.root.join("connection.json"), json!({"version":1,"enabled":true,
         "session":s.id,"conversationId":s.conversation,"heartbeatMs":now()}).to_string()).map_err(|e|e.to_string())
 }
+
+const PREF: &str = "all-projects-auto-connect-v1";
+
+fn preference(root: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(root.join(PREF)) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(true),
+        Ok(_) => Err("unexpected DOT auto-connect setting type".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+fn forget(root: &Path) -> Result<(), String> {
+    if preference(root)? {
+        fs::remove_dir(root.join(PREF)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+fn prepare(root: &Path, conversation: String) -> Result<Session, String> {
+    let s = Session {root:root.to_path_buf(), id:uuid::Uuid::new_v4().to_string(), conversation};
+    fs::create_dir_all(s.root.join(&s.id)).map_err(|e| e.to_string())?;
+    fs::write(s.root.join(&s.id).join("adapter.mjs"), include_str!("../../scripts/dot-bridge.mjs")).map_err(|e| e.to_string())?;
+    Ok(s)
+}
+fn restore(state: &mut Option<Session>, root: &Path) -> Result<(), String> {
+    if state.is_none() && preference(root)? {
+        // Never restore the former session or consume its outstanding requests.
+        let s = prepare(root, "*".to_string())?;
+        descriptor(&s)?;
+        *state = Some(s);
+    }
+    Ok(())
+}
+fn set_scope(state: &mut Option<Session>, root: &Path, conversation: Option<String>) -> Result<(), String> {
+    match conversation {
+        Some(id) => {
+            let remember = id == "*";
+            let s = prepare(root, id)?;
+            let created = if remember {
+                if preference(root)? { false } else {
+                    fs::create_dir(root.join(PREF)).map_err(|e| e.to_string())?;
+                    true
+                }
+            } else {
+                forget(root)?;
+                false
+            };
+            if let Err(e) = descriptor(&s) {
+                if created { forget(root)?; }
+                return Err(e);
+            }
+            *state = Some(s);
+        }
+        None => {
+            forget(root)?;
+            // Revoke in memory even if updating the client-facing descriptor fails.
+            *state = None;
+            fs::create_dir_all(root).map_err(|e|e.to_string())?;
+            fs::write(root.join("connection.json"), json!({"enabled":false}).to_string()).map_err(|e|e.to_string())?;
+        }
+    }
+    Ok(())
+}
 #[tauri::command]
 pub fn dot_bridge_info() -> Result<Value, String> {
-    let state = STATE.lock().map_err(|e|e.to_string())?;
+    let mut state = STATE.lock().map_err(|e|e.to_string())?;
+    restore(&mut state, &root())?;
     Ok(view(state.as_ref()))
 }
 #[tauri::command]
-pub fn dot_bridge_pair(conversation_id: Option<String>) -> Result<Value, String> {
+pub fn dot_bridge_pair(conversation_id: Option<String>, all_projects: Option<bool>) -> Result<Value, String> {
     let mut state = STATE.lock().map_err(|e|e.to_string())?;
-    if let Some(id) = conversation_id {
-        uuid::Uuid::parse_str(&id).map_err(|_|"invalid conversation id")?;
-        let s = Session {root:root(), id:uuid::Uuid::new_v4().to_string(), conversation:id};
-        fs::create_dir_all(s.root.join(&s.id)).map_err(|e|e.to_string())?;
-        // Embed the standalone adapter so installed builds do not depend on a source checkout.
-        fs::write(s.root.join(&s.id).join("adapter.mjs"), include_str!("../../scripts/dot-bridge.mjs")).map_err(|e|e.to_string())?;
-        descriptor(&s)?;
-        *state = Some(s);
-    } else {
-        fs::create_dir_all(root()).map_err(|e|e.to_string())?;
-        fs::write(root().join("connection.json"), json!({"enabled":false}).to_string()).map_err(|e|e.to_string())?;
-        *state = None;
+    let multi = all_projects.unwrap_or(false);
+    if multi && conversation_id.is_some() { return Err("select only one scope".into()); }
+    if let Some(id) = &conversation_id {
+        uuid::Uuid::parse_str(id).map_err(|_|"invalid conversation id")?;
     }
+    set_scope(&mut state, &root(), if multi { Some("*".to_string()) } else { conversation_id })?;
     Ok(view(state.as_ref()))
 }
 fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
-    if r["id"].as_str()!=Some(id) || r["session"].as_str()!=Some(&s.id) ||
-        r["conversationId"].as_str()!=Some(&s.conversation) { return Err("wrong session or conversation".into()); }
+    if r["id"].as_str()!=Some(id) || r["session"].as_str()!=Some(&s.id) { return Err("wrong session or request".into()); }
+    let multi = s.conversation == "*";
+    let uuid_field = |key: &str| r[key].as_str().is_some_and(|v| uuid::Uuid::parse_str(v).is_ok());
+    if multi {
+        if !uuid_field("conversationId") || !uuid_field("projectId") { return Err("exact project and conversation required".into()); }
+        if r["action"] == "stop" && !uuid_field("expectedTurnId") { return Err("exact turn required".into()); }
+        if r["action"] == "send" && r["mode"] != "queue" { return Err("steering not permitted in project mode".into()); }
+    } else if r["conversationId"].as_str()!=Some(&s.conversation) {
+        return Err("wrong conversation".into());
+    }
     let t=r["createdAt"].as_u64().ok_or("missing timestamp")?;
     if t>time+2000 || time.saturating_sub(t)>15_000 { return Err("request expired; do not auto-retry".into()); }
     match r["action"].as_str() {
@@ -114,6 +178,48 @@ mod tests {
         fs::create_dir_all(s.root.join(&s.id)).unwrap(); s
     }
     fn request(s:&Session)->Value {json!({"id":uuid::Uuid::new_v4().to_string(),"session":s.id,"conversationId":s.conversation,"createdAt":now(),"action":"send","text":"hello","mode":"steer"})}
+
+    #[test] fn opt_in_restores_new_session_but_never_replays_old_request() {
+        let initial = fixture();
+        let mut state = None;
+        restore(&mut state, &initial.root).unwrap();
+        assert!(state.is_none());
+        set_scope(&mut state, &initial.root, Some("*".into())).unwrap();
+        let old = state.take().unwrap();
+        let r = request(&old);
+        let id = r["id"].as_str().unwrap();
+        exclusive(&old.root.join(&old.id).join(format!("{id}.request.json")), &r).unwrap();
+        restore(&mut state, &initial.root).unwrap();
+        let restored = state.as_ref().unwrap();
+        assert_eq!(restored.conversation, "*");
+        assert_ne!(restored.id, old.id);
+        assert!(scan(restored).unwrap().is_empty());
+        assert!(validate(&r,restored,id,now()).is_err());
+    }
+    #[test] fn explicit_disable_and_single_scope_stay_off_after_restart() {
+        let initial = fixture();
+        let mut state = None;
+        set_scope(&mut state, &initial.root, Some("*".into())).unwrap();
+        set_scope(&mut state, &initial.root, None).unwrap();
+        restore(&mut state, &initial.root).unwrap();
+        assert!(state.is_none());
+        let descriptor: Value = serde_json::from_slice(&fs::read(initial.root.join("connection.json")).unwrap()).unwrap();
+        assert_eq!(descriptor["enabled"], false);
+        set_scope(&mut state, &initial.root, Some(initial.conversation)).unwrap();
+        state.take();
+        restore(&mut state, &initial.root).unwrap();
+        assert!(state.is_none());
+    }
+    #[test] fn stale_descriptor_is_not_auto_connect_consent() {
+        let initial = fixture();
+        descriptor(&initial).unwrap();
+        let mut state = None;
+        restore(&mut state, &initial.root).unwrap();
+        assert!(state.is_none());
+        fs::write(initial.root.join(PREF), b"corrupt").unwrap();
+        assert!(restore(&mut state, &initial.root).is_err());
+        assert!(state.is_none());
+    }
     #[test] fn failed_execution_is_not_a_successful_receipt() {
         let r=response("id",json!({"state":"failed","error":"stop unconfirmed"}));
         assert_eq!(r["ok"],false);assert_eq!(r["error"],"stop unconfirmed");
@@ -129,6 +235,23 @@ mod tests {
         assert!(validate(&r,&s,r["id"].as_str().unwrap(),now()).is_err());
         r=request(&s);r["createdAt"]=json!(1);
         assert!(validate(&r,&s,r["id"].as_str().unwrap(),now()).is_err());
+    }
+    #[test] fn project_requests_require_scope_and_exact_stop() {
+        let mut s=fixture(); s.conversation="*".into();
+        let mut r=request(&s);
+        let id=r["id"].as_str().unwrap().to_string();
+        r["conversationId"]=json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,now()).is_err());
+        r["projectId"]=json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,now()).is_err()); // steer is not start
+        r["mode"]=json!("queue");
+        assert!(validate(&r,&s,&id,now()).is_ok());
+        r["action"]=json!("stop");
+        assert!(validate(&r,&s,&id,now()).is_err());
+        r["expectedTurnId"]=json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,now()).is_ok());
+        r["createdAt"]=json!(1);
+        assert!(validate(&r,&s,&id,now()).is_err());
     }
     #[test] fn invalid_mode_and_text_are_rejected() {
         let s=fixture();let mut r=request(&s);r["mode"]=json!("execute");
