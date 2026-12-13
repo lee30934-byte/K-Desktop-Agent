@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DOT_LABEL_PERMISSION, dotLabelWritesAllowed, DotDispatcher, type DotHandlers, type DotRequest } from "../dotBridge";
+import { DOT_STRUCTURE_PERMISSION, DOT_QUEUE_PERMISSION, dotOperationAllowed, DOT_LABEL_PERMISSION, dotLabelWritesAllowed, DotDispatcher, type DotHandlers, type DotRequest } from "../dotBridge";
 
 interface Info { enabled: boolean; session: string | null; conversationId: string | null; root: string; adapterPath: string | null }
 export default function DotBridgePanel({ conversationId, handlers }: { conversationId: string | null; handlers: DotHandlers }) {
@@ -9,6 +9,16 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState("");
   const [labelWrites, setLabelWrites] = useState(dotLabelWritesAllowed);
+  const [structureWrites, setStructureWrites] = useState(() => dotOperationAllowed(DOT_STRUCTURE_PERMISSION));
+  const [queueWrites, setQueueWrites] = useState(() => dotOperationAllowed(DOT_QUEUE_PERMISSION));
+  function setOperationPermission(key: string, enabled: boolean) {
+    try {
+      if (enabled) localStorage.setItem(key, "enabled");
+      else localStorage.removeItem(key);
+      setStructureWrites(dotOperationAllowed(DOT_STRUCTURE_PERMISSION));
+      setQueueWrites(dotOperationAllowed(DOT_QUEUE_PERMISSION));
+    } catch (e) { setError(String(e)); }
+  }
   function setLabelPermission(enabled: boolean) {
     try {
       if (enabled) localStorage.setItem(DOT_LABEL_PERMISSION, "enabled");
@@ -42,7 +52,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
             outcome = ({ submitted: "전달됨", stopped: "정지 확인", failed: "실패", cancelled: "취소됨", unknown: "결과 미확인" } as Record<string, string>)[state ?? ""] ?? "상태 조회";
             return reply(result);
           };
-          const job = (r.projectId || r.action === "list_projects") && latest.current.scoped
+          const job = (r.projectId || r.action === "list_projects" || r.action === "create_folder") && latest.current.scoped
             ? (async () => {
                 const state = await invoke<Info>("dot_bridge_info");
                 if (!state.enabled || state.session !== r.session || state.conversationId !== "*") throw Error("Project connection changed");
@@ -64,7 +74,11 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
   async function pair(id: string | null, allProjects = false) {
     setBusy(true); setError("");
     try {
-      if (!id && !allProjects) setLabelPermission(false);
+      if (!id && !allProjects) {
+        setLabelPermission(false);
+        setOperationPermission(DOT_STRUCTURE_PERMISSION, false);
+        setOperationPermission(DOT_QUEUE_PERMISSION, false);
+      }
       setInfo(await invoke<Info>("dot_bridge_pair", { conversationId: id, allProjects }));
     }
     catch (e) { setError(String(e)); }
@@ -80,6 +94,10 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
     {info?.enabled && info.conversationId === "*" &&
       <label><input type="checkbox" checked={labelWrites}
         onChange={e => setLabelPermission(e.target.checked)} /> DOT 이름 변경·대화 고정 허용</label>}
+    {info?.enabled && info.conversationId === "*" && <div>
+      <label><input type="checkbox" checked={structureWrites} onChange={e => setOperationPermission(DOT_STRUCTURE_PERMISSION, e.target.checked)} /> DOT 생성·이동 허용</label>
+      <label><input type="checkbox" checked={queueWrites} onChange={e => setOperationPermission(DOT_QUEUE_PERMISSION, e.target.checked)} /> DOT 대기열 제어 허용</label>
+    </div>}
     {info?.enabled && info.conversationId !== "*" && <><p>DOT의 연결 PC 작업에 아래 상태 조회 명령을 전달하세요.</p>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{`node "${info.adapterPath}" status --root "${info.root}"`}</pre>
       <p>연결 끄기는 새 명령을 차단합니다. 실행 중인 작업은 별도로 정지하세요.</p></>}

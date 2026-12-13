@@ -223,3 +223,43 @@ test('inventory paging is scoped and pin changes are explicit, never toggles', a
   const pr=JSON.parse(await fs.readFile(path.join(dir,`${pin.id}.request.json`),'utf8'));
   assert.equal(pr.expectedPinned,false);assert.equal(pr.pinned,true);
 });
+
+test('organization and queue actions serialize exact targets, never a generic operation', async () => {
+  const {root,c,dir}=await fixture();
+  const projectId=randomUUID(), item=randomUUID(), id=randomUUID();
+  await fs.writeFile(path.join(root,'connection.json'), JSON.stringify({...c,conversationId:'*',heartbeatMs:Date.now()}));
+  const rootFolder={action:'create_folder',newName:'New root',id,session:c.session};
+  await request(root,rootFolder,{timeoutMs:1});
+  const row=JSON.parse(await fs.readFile(path.join(dir,`${id}.request.json`),'utf8'));
+  assert.equal(row.projectId,''); assert.equal(row.conversationId,''); assert.equal(row.newName,'New root');
+  await assert.rejects(request(root,{...rootFolder,action:'create_conversation'}),/required/);
+  const move={action:'move_folder',projectId,destination:'',id:randomUUID(),session:c.session};
+  await assert.rejects(request(root,move),/move targets/);
+  await request(root,{...move,expectedParent:item},{timeoutMs:1});
+  const queue={action:'queue_cancel',projectId,conversationId:c.conversationId,id:randomUUID(),session:c.session};
+  await assert.rejects(request(root,{...queue,expectedQueueId:''}),/exact queue item/i);
+  await request(root,{...queue,expectedQueueId:item},{timeoutMs:1});
+});
+test('actual queue handler rejects stale folder and queue ID; status omits content and cancel selects one',async()=>{
+  const projectId=randomUUID(), conversationId=randomUUID(), session=randomUUID(), first=randomUUID(), second=randomUUID();
+  let liveProject=projectId, allowed=true, saves=0;
+  const list=[{id:first,queuedAt:10,mode:'queue',text:'private 1'},{id:second,queuedAt:11,mode:'queue',text:'private 2'}];
+  const queues=new Map([[conversationId,list]]);
+  const h=await appHandlers({
+    DOT_QUEUE_PERMISSION:'queue', dotOperationAllowed:()=>allowed,
+    invoke:async()=>({enabled:true,session,conversationId:'*'}),
+    getConversationFolderState:async()=>({folderId:liveProject}), dotMovesInFlight:{current:new Set()},
+    conversationTurnGateRef:{current:{paused:new Set(),allPaused:false,queues,
+      remove:(cid:string,id:string)=>queues.set(cid,queues.get(cid)!.filter(q=>q.id!==id))}},
+    workspaceReadyRef:{current:true}, draftSendSettingsRef:{current:new Map()}, syncControl:()=>{saves++;}, workspaceWritesRef:{current:Promise.resolve()},
+  });
+  const r=req('queue_list',{projectId,conversationId,session});
+  const listed=await h.scoped(r);
+  assert.equal(listed.queue.length,2); assert.equal('text' in listed.queue[0],false);
+  const cancel={...r,action:'queue_cancel',expectedQueueId:second};
+  allowed=false;await assert.rejects(h.scoped(cancel),/not enabled/);allowed=true;
+  liveProject=randomUUID();await assert.rejects(h.scoped(cancel),/binding/);liveProject=projectId;
+  await assert.rejects(h.scoped({...cancel,expectedQueueId:randomUUID()}),/no longer/);
+  assert.deepEqual(await h.scoped(cancel),{state:'queue_item_cancelled',id:second});
+  assert.deepEqual(queues.get(conversationId)!.map(q=>q.id),[first]);assert.equal(saves,1);
+});

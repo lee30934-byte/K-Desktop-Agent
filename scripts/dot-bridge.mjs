@@ -30,16 +30,26 @@ export async function receipt(root, session, id) {
 export async function request(root, input, { timeoutMs = 35_000 } = {}) {
   const c = await connect(root);
   const { action, text, mode = c.conversationId === '*' ? 'queue' : 'steer' } = input;
-  if (!['status', 'send', 'stop', 'rename_folder', 'rename_conversation', 'list_projects', 'list_conversations', 'set_pin'].includes(action)) throw new Error('Unsupported action');
+  if (!['status', 'send', 'stop', 'rename_folder', 'rename_conversation', 'list_projects', 'list_conversations', 'set_pin', 'create_folder', 'create_conversation', 'move_folder', 'move_conversation', 'queue_list', 'queue_pause', 'queue_resume', 'queue_cancel'].includes(action)) throw new Error('Unsupported action');
   const scoped = c.conversationId === "*";
   const rename = action === 'rename_folder' || action === 'rename_conversation';
   const projectList = action === 'list_projects';
   const list = projectList || action === 'list_conversations';
   const pin = action === 'set_pin';
-  const readOnly = action === 'status' || list;
-  const folderOnly = action === 'rename_folder' || list;
-  const { expectedName, newName, expectedPinned, pinned, page = 0 } = input;
-  const projectId = input.projectId ?? (projectList ? '' : null);
+  const create = action === 'create_folder' || action === 'create_conversation';
+  const move = action === 'move_folder' || action === 'move_conversation';
+  const queueList = action === 'queue_list';
+  const queueWrite = ['queue_pause','queue_resume','queue_cancel'].includes(action);
+  const readOnly = action === 'status' || list || queueList;
+  const folderOnly = action === 'rename_folder' || action === 'move_folder' || list || create;
+  const { expectedName, newName, expectedPinned, pinned, page = 0, expectedParent, destination, expectedQueueId } = input;
+  const projectId = input.projectId ?? (projectList || action === 'create_folder' ? '' : null);
+  const rootOrUuid = value => value === '' || (typeof value === 'string' && uuid.test(value));
+  if (create && (typeof newName !== 'string' || !newName || newName.trim() !== newName ||
+      Buffer.byteLength(newName) > 512 || /[\x00-\x1f\x7f-\x9f]/u.test(newName))) throw new Error('Invalid label.');
+  if (move && (!rootOrUuid(destination) || (action === 'move_folder' && !rootOrUuid(expectedParent)))) throw new Error('Invalid move targets.');
+  if (queueWrite && (!rootOrUuid(expectedQueueId) || (action === 'queue_cancel' && expectedQueueId === ''))) throw new Error('Exact queue item required.');
+  if ((create || move || queueList || queueWrite) && !scoped) throw new Error('Project operation requires all-project scope.');
   if (list && (!Number.isSafeInteger(page) || page < 0 || page > 1000)) throw new Error('Invalid page.');
   if (pin && (typeof pinned !== 'boolean' || typeof expectedPinned !== 'boolean')) throw new Error('Explicit old and new pins required.');
   if ((pin || list) && !scoped) throw new Error('Project operation requires all-project scope.');
@@ -49,7 +59,7 @@ export async function request(root, input, { timeoutMs = 35_000 } = {}) {
       newName.trim() !== newName || Buffer.byteLength(newName) > 512 || /[\x00-\x1f\x7f-\x9f]/u.test(newName))) throw new Error('Invalid label.');
   const conversationId = input.conversationId ?? (folderOnly ? '' : !scoped && action === 'status' ? c.conversationId : null);
   if (scoped) {
-    if ((folderOnly ? conversationId !== '' : !uuid.test(conversationId ?? '')) || (projectList ? projectId !== '' : !uuid.test(projectId ?? ''))) throw new Error('Exact project and conversation id required.');
+    if ((folderOnly ? conversationId !== '' : !uuid.test(conversationId ?? '')) || (projectList ? projectId !== '' : !(action === 'create_folder' && projectId === '') && !uuid.test(projectId ?? ''))) throw new Error('Exact project and conversation id required.');
     if (action === 'stop' && !uuid.test(input.expectedTurnId ?? '')) throw new Error('Exact active turn id required.');
     if (action === 'send' && mode !== 'queue') throw new Error('Project start does not steer an existing task.');
   } else if (conversationId !== c.conversationId) throw new Error('Explicit conversationId must match the paired conversation.');
@@ -57,7 +67,7 @@ export async function request(root, input, { timeoutMs = 35_000 } = {}) {
   if (!uuid.test(id ?? '')) throw new Error('Mutation requires a stable UUID request id. Reuse it on inspection; never auto-repeat with a new id.');
   if (!readOnly && input.session !== c.session) throw new Error('Explicit session must match status. Connection changed; inspect old receipt before considering new work.');
   if (action === 'send' && (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 12_000 || !['steer','queue'].includes(mode))) throw new Error('Invalid text or mode');
-  const payload = { id, session: c.session, conversationId, action, ...(scoped ? { projectId, ...(action === 'stop' ? { expectedTurnId: input.expectedTurnId } : {}) } : {}), ...(action === 'send' ? { text, mode } : {}), ...(rename ? {expectedName,newName} : {}), ...(list ? {page} : {}), ...(pin ? {pinned,expectedPinned} : {}) };
+  const payload = { id, session: c.session, conversationId, action, ...(scoped ? { projectId, ...(action === 'stop' ? { expectedTurnId: input.expectedTurnId } : {}) } : {}), ...(action === 'send' ? { text, mode } : {}), ...(rename ? {expectedName,newName} : {}), ...(list ? {page} : {}), ...(pin ? {pinned,expectedPinned} : {}), ...(create ? {newName} : {}), ...(move ? {destination,...(action === 'move_folder' ? {expectedParent} : {})} : {}), ...(queueWrite ? {expectedQueueId} : {}) };
   const file = path.join(root, c.session, `${id}.request.json`);
   // Publish atomically using an exclusive hard link. Existing request ids cannot be overwritten.
   const temp = path.join(root, c.session, `${id}.${randomUUID()}.tmp`);
@@ -109,6 +119,7 @@ export async function rpc(root, msg) {
     return {...base,result:{content:[{type:'text',text:JSON.stringify(value)}],isError:!value.ok || value.result?.state==='failed'}};
   } catch(e) {return {...base,result:{content:[{type:'text',text:String(e.message ?? e)}],isError:true}};}
 }
+function cliRoot(value) { return (value === 'root' || value === 'empty') ? '' : value; }
 function cliBool(value) {
   if (value === undefined) return undefined;
   if (value !== 'true' && value !== 'false') throw Error('Boolean flags require true or false.');
@@ -131,7 +142,7 @@ async function main() {
   if(command==='connection') { const c=await connect(root);console.log(JSON.stringify({session:c.session,scoped:c.conversationId==='*'}));return; }
   if(command==='receipt') {console.log(JSON.stringify(await receipt(root,opts.session,opts.id)));return;}
   const text=opts['text-file'] ? await fs.readFile(opts['text-file'],'utf8') : opts.text;
-  const value=await request(root,{action:command,session:opts.session,conversationId:opts.conversation,projectId:opts.project,expectedTurnId:opts.turn,id:opts.id,text,mode:opts.mode,expectedName:opts['expected-name'],newName:opts['new-name'],page:opts.page === undefined ? undefined : Number(opts.page),pinned:cliBool(opts.pinned),expectedPinned:cliBool(opts['expected-pinned'])});
+  const value=await request(root,{action:command,session:opts.session,conversationId:opts.conversation,projectId:opts.project,expectedTurnId:opts.turn,id:opts.id,text,mode:opts.mode,expectedName:opts['expected-name'],newName:opts['new-name'],page:opts.page === undefined ? undefined : Number(opts.page),pinned:cliBool(opts.pinned),expectedPinned:cliBool(opts['expected-pinned']),expectedParent:cliRoot(opts['expected-parent']),destination:cliRoot(opts.destination),expectedQueueId:cliRoot(opts['expected-queue'])});
   console.log(JSON.stringify(value));if(!value.ok || value.result?.state==='failed') process.exitCode=2;
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {

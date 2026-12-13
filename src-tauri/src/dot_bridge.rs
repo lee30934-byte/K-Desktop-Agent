@@ -105,9 +105,12 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
     let multi = s.conversation == "*";
     let uuid_field = |key: &str| r[key].as_str().is_some_and(|v| uuid::Uuid::parse_str(v).is_ok());
     if multi {
-        let project_list = r["action"] == "list_projects";
-        let folder_only = r["action"] == "rename_folder" || r["action"] == "list_conversations" || project_list;
-        if (if project_list { r["projectId"].as_str() != Some("") } else { !uuid_field("projectId") }) ||
+        let action = r["action"].as_str().unwrap_or_default();
+        let project_list = action == "list_projects";
+        let folder_only = matches!(action,"rename_folder"|"list_conversations"|"create_folder"|"create_conversation"|"move_folder") || project_list;
+        let allowed_project = if project_list { r["projectId"].as_str() == Some("") }
+            else { uuid_field("projectId") || (action == "create_folder" && r["projectId"].as_str() == Some("")) };
+        if !allowed_project ||
             (if folder_only { r["conversationId"].as_str() != Some("") } else { !uuid_field("conversationId") }) {
             return Err("exact target required".into());
         }
@@ -125,6 +128,24 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
         },
         Some("set_pin") if multi => {
             if !r["pinned"].is_boolean() || !r["expectedPinned"].is_boolean() { return Err("missing pin state".into()); }
+        },
+        Some("create_folder"|"create_conversation") if multi => {
+            let name = r["newName"].as_str().ok_or("missing new label")?;
+            if name.is_empty() || name.trim() != name || name.len() > 512 || name.chars().any(char::is_control) {
+                return Err("invalid label".into());
+            }
+        },
+        Some("move_folder"|"move_conversation") if multi => {
+            let root_or_uuid = |key: &str| r[key].as_str() == Some("") || uuid_field(key);
+            if !root_or_uuid("destination") || (r["action"] == "move_folder" && !root_or_uuid("expectedParent")) {
+                return Err("invalid move targets".into());
+            }
+        },
+        Some("queue_list") if multi => {},
+        Some("queue_pause"|"queue_resume"|"queue_cancel") if multi => {
+            if !uuid_field("expectedQueueId") && (r["action"] == "queue_cancel" || r["expectedQueueId"].as_str() != Some("")) {
+                return Err("exact queue item required".into());
+            }
         },
         Some("rename_folder"|"rename_conversation") if multi => {
             let expected = r["expectedName"].as_str().ok_or("missing expected label")?;
@@ -290,6 +311,33 @@ mod tests {
         assert!(validate(&r,&s,&id,now()).is_ok());
         r["newName"] = json!("bad\nname");
         assert!(validate(&r,&s,&id,now()).is_err());
+    }
+    #[test] fn organization_and_queue_require_exact_scope_and_state() {
+        let mut s = fixture();
+        let mut r = request(&s);
+        let id = r["id"].as_str().unwrap().to_owned();
+        r["action"] = json!("create_folder");
+        r["projectId"] = json!("");
+        r["conversationId"] = json!("");
+        r["newName"] = json!("New project");
+        assert!(validate(&r,&s,&id,now()).is_err());
+        s.conversation = "*".into();
+        assert!(validate(&r,&s,&id,now()).is_ok());
+        r["action"] = json!("move_folder");
+        r["projectId"] = json!(uuid::Uuid::new_v4().to_string());
+        r["destination"] = json!("");
+        assert!(validate(&r,&s,&id,now()).is_err());
+        r["expectedParent"] = json!("");
+        assert!(validate(&r,&s,&id,now()).is_ok());
+        r["action"] = json!("queue_resume");
+        r["conversationId"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,now()).is_err());
+        r["expectedQueueId"] = json!("");
+        assert!(validate(&r,&s,&id,now()).is_ok());
+        r["action"] = json!("queue_cancel");
+        assert!(validate(&r,&s,&id,now()).is_err());
+        r["expectedQueueId"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,now()).is_ok());
     }
     #[test] fn invalid_mode_and_text_are_rejected() {
         let s=fixture();let mut r=request(&s);r["mode"]=json!("execute");

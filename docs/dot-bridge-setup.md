@@ -79,3 +79,26 @@ remote shell or UI-macro endpoint is part of this bridge.
 * `set_pin` requires the project/conversation UUIDs, exact session, stable UUID
   request ID, and explicit previous/desired states (`--expected-pinned` and
   `--pinned`, each true or false). The rename/pin option governs both mutations.
+
+### Organization and task queues
+
+Enable each new operation group separately in the local DOT panel. Old
+pairing or enabling label edits does not enable these writes.
+
+* `create_folder`: optional parent project UUID; omit for root.
+  `create_conversation`: required existing project UUID. Both accept
+  `--new-name` and a stable `--id`, which is also the new object's UUID.
+  Creation doesn't select a tab or start any work.
+* `move_folder`: `--project` names the folder itself, `--expected-parent`
+  and `--destination` are exact IDs or `root`. Cycles are blocked.
+  `move_conversation`: pass the current `--project`, exact
+  `--conversation` and desired `--destination` (or `root`).
+  It refuses active or queued conversations and never moves messages or files.
+* `queue_list` returns item IDs, modes and stack order without bodies or files.
+  `queue_pause` and `queue_resume` require the exact `--expected-queue`
+  head ID or `empty`. Resume doesn't override global stop, active runs or
+  pending approvals. `queue_cancel` requires the exact pending item ID.
+  Queue resume isn't proof an engine accepted or completed a job.
+* O2's existing time scheduler uses a separate general conversation. Queue
+  control is not control over that scheduler; do not route project work there
+  or describe it as a project-scoped timed job.

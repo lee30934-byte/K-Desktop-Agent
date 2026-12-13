@@ -661,6 +661,48 @@ export async function createFolder(
   };
 }
 
+export async function createDotOrganizationTarget(kind: "folder" | "conversation", id: string, projectId: string, label: string) {
+  const db = await initDB();
+  const now = Date.now();
+  const parent = projectId || null;
+  const result = kind === "folder"
+    ? await db.execute(
+        `INSERT INTO folders (id,name,parent_id,position,created_at)
+         SELECT ?,?,?,COALESCE((SELECT MAX(position) FROM folders WHERE parent_id IS ?),-1)+1,?
+         WHERE ? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id = ?)`,
+        [id, label, parent, parent, now, parent, parent],
+      )
+    : await db.execute(
+        `INSERT INTO conversations (id,title,folder_id,position,created_at,updated_at)
+         SELECT ?,?,?,COALESCE((SELECT MAX(position) FROM conversations WHERE folder_id = ?),-1)+1,?,?
+         WHERE EXISTS (SELECT 1 FROM folders WHERE id = ?)`,
+        [id, label, projectId, projectId, now, now, projectId],
+      );
+  if (result.rowsAffected !== 1) throw Error("Target project does not exist");
+}
+
+export async function moveDotOrganizationTarget(kind: "folder" | "conversation", id: string, expected: string, destination: string) {
+  const db = await initDB();
+  const dest = destination || null;
+  const result = kind === "folder"
+    ? await db.execute(
+        `WITH RECURSIVE family(id) AS (
+           SELECT id FROM folders WHERE id = ? UNION SELECT f.id FROM folders f JOIN family ON f.parent_id = family.id
+         )
+         UPDATE folders SET parent_id = ?, position = COALESCE((SELECT MAX(position) FROM folders WHERE parent_id IS ?),-1)+1
+         WHERE id = ? AND parent_id IS ? AND (? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id = ?))
+           AND NOT EXISTS (SELECT 1 FROM family WHERE id = ?)`,
+        [id, dest, dest, id, expected || null, dest, dest, dest],
+      )
+    : await db.execute(
+        `UPDATE conversations SET folder_id = ?, last_attached_folder_id = NULL,
+          position = COALESCE((SELECT MAX(position) FROM conversations WHERE folder_id IS ?),-1)+1
+         WHERE id = ? AND folder_id IS ? AND (? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id = ?))`,
+        [dest, dest, id, expected || null, dest, dest],
+      );
+  if (result.rowsAffected !== 1) throw Error("Target changed, destination missing, or the move would form a cycle");
+}
+
 export async function listDotProjectLabels(projectId: string, page: number) {
   const database = await initDB();
   const limit = 100;

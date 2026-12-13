@@ -1,4 +1,4 @@
-import { dotLabelWritesAllowed } from "./dotBridge";
+import { DOT_QUEUE_PERMISSION, DOT_STRUCTURE_PERMISSION, dotOperationAllowed, dotLabelWritesAllowed } from "./dotBridge";
 import { Fragment } from "react";
 import { Notice, NoticeStack, Button, SlideOver } from "./ui";
 import { Icon } from "./ui/icons";
@@ -73,6 +73,8 @@ import {
   renameFolder,
   renameProjectLabel,
   listDotProjectLabels,
+  createDotOrganizationTarget,
+  moveDotOrganizationTarget,
   setDotConversationPin,
   deleteFolder,
   moveFolder,
@@ -969,6 +971,7 @@ export default function App() {
   // UI state(Set)는 React 배치 갱신 때문에 같은 tick의 중복 send를 막지 못한다.
   // ref 기반 owner gate가 conversationId → turnId를 즉시 점유하고, 정확한 owner만 해제한다.
   const conversationTurnGateRef = useRef(new ConversationControl());
+  const dotMovesInFlight = useRef(new Set<string>());
   const lastControlPaintRef = useRef(0);
   const [controlVersion, setControlVersion] = useState(0);
   const stopWaitersRef = useRef(new Map<string, { resolve: () => void; reject: (e: Error) => void; timer: number }[]>());
@@ -1021,7 +1024,7 @@ export default function App() {
     syncControl();
   }, [syncControl]);
   const claimConversationTurn = useCallback((conversationId: string, turnId: string) => {
-    if (!conversationTurnGateRef.current.claim(conversationId, turnId)) return false;
+    if (dotMovesInFlight.current.has(conversationId) || !conversationTurnGateRef.current.claim(conversationId, turnId)) return false;
     syncControl();
     return true;
   }, []);
@@ -3072,6 +3075,7 @@ export default function App() {
       scoped?: { projectId: string; session: string; createdAt: number; expiresAt: number; submitted(turnId: string): void } }) => {
     if (recoveringExecutionRef.current) throw new Error("실행 엔진 복구 중입니다. 잠시 후 다시 시도하세요.");
     const targetId = options?.conversationId ?? activeConversationIdRef.current;
+    if (targetId && dotMovesInFlight.current.has(targetId)) throw Error("Conversation folder is changing");
     const scoped = options?.scoped;
     const verifyScoped = async (id: string) => {
       if (!scoped) return;
@@ -3228,6 +3232,10 @@ export default function App() {
       await verifyScoped(convId);
       if (control.allPaused || (control.queues.get(convId)?.length ?? 0) > 0
         || !canRunScoped()) throw Error("conversation paused, busy, or request superseded");
+    }
+    if (dotMovesInFlight.current.has(convId)) throw Error("Conversation folder is changing");
+    if (options?.fromQueue && !control.queues.get(convId)?.some(q => q.id === options.fromQueue)) {
+      throw Error("Queue item changed before it could start");
     }
     if (!claimConversationTurn(convId, turnId)) {
       if (scoped) throw Error("conversation already has an active task");
@@ -6018,7 +6026,91 @@ export default function App() {
             (r.action === "list_projects" ? projectId !== "" : !projectId)) throw Error("invalid inventory request");
         return { state: "listed", ...(await listDotProjectLabels(projectId ?? "", page)) };
       }
+      const checkPermission = async (key: string) => {
+        if (!dotOperationAllowed(key)) throw Error("Operation is not enabled in O2");
+        const scope = await invoke<{ enabled: boolean; session: string; conversationId: string }>("dot_bridge_info");
+        if (!scope.enabled || scope.session !== r.session || scope.conversationId !== "*" ||
+            Date.now() >= expiresAt || !dotOperationAllowed(key)) throw Error("Project connection revoked or expired");
+      };
+      if (r.action === "create_folder" || r.action === "create_conversation") {
+        const name = r.newName;
+        const folder = r.action === "create_folder";
+        if (!name || name.trim() !== name || !name.trim() || id !== "" || (!folder && !projectId))
+          throw Error("Invalid creation target");
+        await checkPermission(DOT_STRUCTURE_PERMISSION);
+        await createDotOrganizationTarget(folder ? "folder" : "conversation", r.id, projectId ?? "", name);
+        if (folder) await refreshFolders();
+        else {
+          // Refresh the new row only. Never replace concurrent in-memory work or the selected tab.
+          const created = (await getAllConversations()).find(c => c.id === r.id);
+          if (!created) throw Error("Created row could not be reread");
+          setConversations(prev => prev.some(c => c.id === created.id) ? prev : [created, ...prev]);
+          conversationTurnGateRef.current.tracked.add(created.id);
+          syncControl();
+        }
+        return { state: "created", id: r.id };
+      }
       if (!projectId) throw Error("exact project required");
+      if (r.action === "move_folder" || r.action === "move_conversation") {
+        const folder = r.action === "move_folder";
+        const expected = folder ? r.expectedParent : projectId;
+        const dest = r.destination;
+        if (expected === undefined || dest === undefined || expected === dest || (folder ? id !== "" : !id))
+          throw Error("Invalid move targets");
+        await checkPermission(DOT_STRUCTURE_PERMISSION);
+        if (folder) {
+          await moveDotOrganizationTarget("folder", projectId, expected, dest);
+          await refreshFolders();
+        } else {
+          const control = conversationTurnGateRef.current;
+          if (dotMovesInFlight.current.has(id) || control.isActive(id) || control.queues.has(id))
+            throw Error("Conversation has an active or queued task");
+          dotMovesInFlight.current.add(id);
+          try {
+            await moveDotOrganizationTarget("conversation", id, expected, dest);
+            const moved = (await getAllConversations()).find(c => c.id === id);
+            if (!moved) throw Error("Moved row could not be reread");
+            setConversations(prev => prev.map(c => c.id === id ? { ...c, folderId: moved.folderId,
+              lastAttachedFolderId: moved.lastAttachedFolderId, position: moved.position } : c));
+          } finally { dotMovesInFlight.current.delete(id); }
+        }
+        return { state: "moved", id: folder ? projectId : id, destination: dest || null };
+      }
+      if (r.action === "queue_list" || r.action === "queue_pause" || r.action === "queue_resume" || r.action === "queue_cancel") {
+        if (!workspaceReadyRef.current) throw Error("O2 queue has not loaded");
+        if (r.action !== "queue_list") await checkPermission(DOT_QUEUE_PERMISSION);
+        if ((await getConversationFolderState(id))?.folderId !== projectId || Date.now() >= expiresAt)
+          throw Error("Project binding changed or expired");
+        if (r.action !== "queue_list") {
+          await checkPermission(DOT_QUEUE_PERMISSION);
+          if ((await getConversationFolderState(id))?.folderId !== projectId || Date.now() >= expiresAt ||
+              !dotOperationAllowed(DOT_QUEUE_PERMISSION) || dotMovesInFlight.current.has(id))
+            throw Error("Project binding changed or expired");
+        }
+        const control = conversationTurnGateRef.current;
+        const queue = control.queues.get(id) ?? [];
+        if (r.action === "queue_list") return { state: "listed", paused: control.paused.has(id), allPaused: control.allPaused,
+          queue: queue.map(q => ({ id: q.id, queuedAt: q.queuedAt, mode: q.mode })) };
+        if (r.action === "queue_cancel") {
+          if (!queue.some(q => q.id === r.expectedQueueId)) throw Error("Queue item no longer exists");
+          control.remove(id, r.expectedQueueId!);
+          draftSendSettingsRef.current.delete(r.expectedQueueId!);
+          syncControl();
+          await workspaceWritesRef.current;
+          return { state: "queue_item_cancelled", id: r.expectedQueueId };
+        }
+        if ((queue[0]?.id ?? "") !== r.expectedQueueId) throw Error("Queue head changed");
+        if (r.action === "queue_pause") {
+          control.pause(id); syncControl(); await workspaceWritesRef.current; return { state: "queue_paused" };
+        }
+        if (control.allPaused || !control.paused.has(id) || control.isActive(id) ||
+            askUserQuestionStateRef.current?.conversationId === id ||
+            codexElicitations.some(q => q.conversation_id === id && Date.now() < q.expiresAt))
+          throw Error("Queue is not resumable, or an approval is pending");
+        resumeConversationQueue(id);
+        await workspaceWritesRef.current;
+        return { state: "queue_resumed" }; // This is not an engine-start receipt.
+      }
       if (r.action === "set_pin") {
         const { expectedPinned, pinned } = r;
         if (!dotLabelWritesAllowed() || typeof expectedPinned !== "boolean" || typeof pinned !== "boolean" || !id)

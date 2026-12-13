@@ -5,10 +5,18 @@ export function dotLabelWritesAllowed(): boolean {
   catch { return false; }
 }
 
+export const DOT_STRUCTURE_PERMISSION = "kda_dot_structure_v1";
+export const DOT_QUEUE_PERMISSION = "kda_dot_queue_v1";
+export function dotOperationAllowed(key: string): boolean {
+  try { return localStorage.getItem(key) === "enabled"; }
+  catch { return false; }
+}
+
 export interface DotRequest {
   id: string; session: string; conversationId: string;
-  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder" | "list_projects" | "list_conversations" | "set_pin"; createdAt: number;
+  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder" | "list_projects" | "list_conversations" | "set_pin" | "create_folder" | "create_conversation" | "move_folder" | "move_conversation" | "queue_list" | "queue_pause" | "queue_resume" | "queue_cancel"; createdAt: number;
   text?: string; mode?: "steer" | "queue";
+  expectedParent?: string; destination?: string; expectedQueueId?: string;
   projectId?: string; expectedTurnId?: string; expectedName?: string; newName?: string; page?: number; expectedPinned?: boolean; pinned?: boolean;
 }
 export interface DotHandlers {
