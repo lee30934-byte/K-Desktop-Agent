@@ -661,6 +661,26 @@ export async function createFolder(
   };
 }
 
+/** Compare-and-set on the app connection; never rename a moved conversation or stale label. */
+export async function renameProjectLabel(
+  target: { projectId: string; conversationId?: string },
+  expected: string,
+  name: string,
+): Promise<void> {
+  const database = await initDB();
+  const result = target.conversationId
+    ? await database.execute(
+        `UPDATE conversations SET title = ? WHERE id = ? AND folder_id = ? AND title = ?
+          AND EXISTS (SELECT 1 FROM folders WHERE id = ?)`,
+        [name, target.conversationId, target.projectId, expected, target.projectId],
+      )
+    : await database.execute(
+        `UPDATE folders SET name = ? WHERE id = ? AND name = ?`,
+        [name, target.projectId, expected],
+      );
+  if (result.rowsAffected !== 1) throw new Error("Target moved, missing, or its label changed; inspect before retrying");
+}
+
 export async function renameFolder(id: string, name: string): Promise<void> {
   const database = await initDB();
   await database.execute(`UPDATE folders SET name = ? WHERE id = ?`, [name, id]);

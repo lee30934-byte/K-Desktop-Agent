@@ -30,11 +30,18 @@ export async function receipt(root, session, id) {
 export async function request(root, input, { timeoutMs = 35_000 } = {}) {
   const c = await connect(root);
   const { action, text, mode = c.conversationId === '*' ? 'queue' : 'steer' } = input;
-  if (!['status', 'send', 'stop'].includes(action)) throw new Error('Unsupported action');
+  if (!['status', 'send', 'stop', 'rename_folder', 'rename_conversation'].includes(action)) throw new Error('Unsupported action');
   const scoped = c.conversationId === "*";
-  const conversationId = input.conversationId ?? (!scoped && action === 'status' ? c.conversationId : null);
+  const rename = action === 'rename_folder' || action === 'rename_conversation';
+  const folderOnly = action === 'rename_folder';
+  const { expectedName, newName } = input;
+  if (rename && !scoped) throw new Error('Rename requires all-project scope.');
+  if (rename && (typeof expectedName !== 'string' || !expectedName.trim() ||
+      Buffer.byteLength(expectedName) > 4096 || typeof newName !== 'string' || !newName.trim() ||
+      newName.trim() !== newName || Buffer.byteLength(newName) > 512 || /[\x00-\x1f\x7f-\x9f]/u.test(newName))) throw new Error('Invalid label.');
+  const conversationId = input.conversationId ?? (folderOnly ? '' : !scoped && action === 'status' ? c.conversationId : null);
   if (scoped) {
-    if (!uuid.test(conversationId ?? '') || !uuid.test(input.projectId ?? '')) throw new Error('Exact project and conversation id required.');
+    if ((folderOnly ? conversationId !== '' : !uuid.test(conversationId ?? '')) || !uuid.test(input.projectId ?? '')) throw new Error('Exact project and conversation id required.');
     if (action === 'stop' && !uuid.test(input.expectedTurnId ?? '')) throw new Error('Exact active turn id required.');
     if (action === 'send' && mode !== 'queue') throw new Error('Project start does not steer an existing task.');
   } else if (conversationId !== c.conversationId) throw new Error('Explicit conversationId must match the paired conversation.');
@@ -42,7 +49,7 @@ export async function request(root, input, { timeoutMs = 35_000 } = {}) {
   if (!uuid.test(id ?? '')) throw new Error('Mutation requires a stable UUID request id. Reuse it on inspection; never auto-repeat with a new id.');
   if (action !== 'status' && input.session !== c.session) throw new Error('Explicit session must match status. Connection changed; inspect old receipt before considering new work.');
   if (action === 'send' && (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 12_000 || !['steer','queue'].includes(mode))) throw new Error('Invalid text or mode');
-  const payload = { id, session: c.session, conversationId, action, ...(scoped ? { projectId: input.projectId, ...(action === 'stop' ? { expectedTurnId: input.expectedTurnId } : {}) } : {}), ...(action === 'send' ? { text, mode } : {}) };
+  const payload = { id, session: c.session, conversationId, action, ...(scoped ? { projectId: input.projectId, ...(action === 'stop' ? { expectedTurnId: input.expectedTurnId } : {}) } : {}), ...(action === 'send' ? { text, mode } : {}), ...(rename ? {expectedName,newName} : {}) };
   const file = path.join(root, c.session, `${id}.request.json`);
   // Publish atomically using an exclusive hard link. Existing request ids cannot be overwritten.
   const temp = path.join(root, c.session, `${id}.${randomUUID()}.tmp`);
@@ -111,7 +118,7 @@ async function main() {
   if(command==='connection') { const c=await connect(root);console.log(JSON.stringify({session:c.session,scoped:c.conversationId==='*'}));return; }
   if(command==='receipt') {console.log(JSON.stringify(await receipt(root,opts.session,opts.id)));return;}
   const text=opts['text-file'] ? await fs.readFile(opts['text-file'],'utf8') : opts.text;
-  const value=await request(root,{action:command,session:opts.session,conversationId:opts.conversation,projectId:opts.project,expectedTurnId:opts.turn,id:opts.id,text,mode:opts.mode});
+  const value=await request(root,{action:command,session:opts.session,conversationId:opts.conversation,projectId:opts.project,expectedTurnId:opts.turn,id:opts.id,text,mode:opts.mode,expectedName:opts['expected-name'],newName:opts['new-name']});
   console.log(JSON.stringify(value));if(!value.ok || value.result?.state==='failed') process.exitCode=2;
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {

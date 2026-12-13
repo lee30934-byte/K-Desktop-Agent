@@ -1,3 +1,4 @@
+import { dotLabelWritesAllowed } from "./dotBridge";
 import { Fragment } from "react";
 import { Notice, NoticeStack, Button, SlideOver } from "./ui";
 import { Icon } from "./ui/icons";
@@ -70,6 +71,7 @@ import {
   getAllFolders,
   createFolder,
   renameFolder,
+  renameProjectLabel,
   deleteFolder,
   moveFolder,
   setFolderColor,
@@ -6009,6 +6011,21 @@ export default function App() {
       const projectId = r.projectId;
       const expiresAt = r.createdAt + 15000;
       if (!projectId) throw Error("exact project required");
+      if (r.action === "rename_conversation" || r.action === "rename_folder") {
+        if (!dotLabelWritesAllowed()) throw Error("O2 label writes are not enabled");
+        const folderOnly = r.action === "rename_folder";
+        const { expectedName, newName } = r;
+        if (!expectedName || !newName || !newName.trim() || newName.trim() !== newName ||
+            (folderOnly ? id !== "" : !id)) throw Error("invalid label request");
+        const scope = await invoke<{ enabled: boolean; session: string; conversationId: string }>("dot_bridge_info");
+        if (!scope.enabled || scope.session !== r.session || scope.conversationId !== "*" || Date.now() >= expiresAt)
+          throw Error("Project connection revoked, changed, or expired; no rename performed");
+        if (!dotLabelWritesAllowed()) throw Error("O2 label writes were disabled");
+        await renameProjectLabel({ projectId, ...(folderOnly ? {} : { conversationId: id }) }, expectedName, newName);
+        if (folderOnly) setFolders(prev => prev.map(f => f.id === projectId ? { ...f, name: newName } : f));
+        else setConversations(prev => prev.map(c => c.id === id && c.folderId === projectId ? { ...c, title: newName } : c));
+        return { state: "renamed", projectId, conversationId: folderOnly ? null : id, name: newName };
+      }
       await buildFolderContext(id, { allowAttachments: false, automated: true, expectedFolderId: projectId });
       // Re-read membership after loading the project metadata; never use activeConversationId.
       if ((await getConversationFolderState(id))?.folderId !== projectId || Date.now() >= expiresAt) throw Error("project request expired or changed");

@@ -105,7 +105,10 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
     let multi = s.conversation == "*";
     let uuid_field = |key: &str| r[key].as_str().is_some_and(|v| uuid::Uuid::parse_str(v).is_ok());
     if multi {
-        if !uuid_field("conversationId") || !uuid_field("projectId") { return Err("exact project and conversation required".into()); }
+        let folder_only = r["action"] == "rename_folder";
+        if !uuid_field("projectId") || (if folder_only {
+            r["conversationId"].as_str() != Some("")
+        } else { !uuid_field("conversationId") }) { return Err("exact target required".into()); }
         if r["action"] == "stop" && !uuid_field("expectedTurnId") { return Err("exact turn required".into()); }
         if r["action"] == "send" && r["mode"] != "queue" { return Err("steering not permitted in project mode".into()); }
     } else if r["conversationId"].as_str()!=Some(&s.conversation) {
@@ -115,6 +118,15 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
     if t>time+2000 || time.saturating_sub(t)>15_000 { return Err("request expired; do not auto-retry".into()); }
     match r["action"].as_str() {
         Some("status"|"stop") => {},
+        Some("rename_folder"|"rename_conversation") if multi => {
+            let expected = r["expectedName"].as_str().ok_or("missing expected label")?;
+            let new_name = r["newName"].as_str().ok_or("missing new label")?;
+            if expected.trim().is_empty() || expected.len() > 4096 ||
+                new_name.trim().is_empty() || new_name.trim() != new_name ||
+                new_name.len() > 512 || new_name.chars().any(char::is_control) {
+                return Err("invalid label".into());
+            }
+        },
         Some("send") => {
             let text=r["text"].as_str().ok_or("missing text")?;
             if text.trim().is_empty() || text.len()>12_000 {return Err("invalid text length".into());}
@@ -251,6 +263,24 @@ mod tests {
         r["expectedTurnId"]=json!(uuid::Uuid::new_v4().to_string());
         assert!(validate(&r,&s,&id,now()).is_ok());
         r["createdAt"]=json!(1);
+        assert!(validate(&r,&s,&id,now()).is_err());
+    }
+    #[test] fn metadata_writes_require_exact_target_and_names() {
+        let mut s = fixture();
+        let mut r = request(&s);
+        let id = r["id"].as_str().unwrap().to_owned();
+        r["action"] = json!("rename_conversation");
+        r["projectId"] = json!(uuid::Uuid::new_v4().to_string());
+        r["expectedName"] = json!("Old");
+        r["newName"] = json!("New");
+        assert!(validate(&r,&s,&id,now()).is_err());
+        s.conversation = "*".into();
+        assert!(validate(&r,&s,&id,now()).is_ok());
+        r["action"] = json!("rename_folder");
+        assert!(validate(&r,&s,&id,now()).is_err());
+        r["conversationId"] = json!("");
+        assert!(validate(&r,&s,&id,now()).is_ok());
+        r["newName"] = json!("bad\nname");
         assert!(validate(&r,&s,&id,now()).is_err());
     }
     #[test] fn invalid_mode_and_text_are_rejected() {

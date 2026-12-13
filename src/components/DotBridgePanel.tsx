@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DotDispatcher, type DotHandlers, type DotRequest } from "../dotBridge";
+import { DOT_LABEL_PERMISSION, dotLabelWritesAllowed, DotDispatcher, type DotHandlers, type DotRequest } from "../dotBridge";
 
 interface Info { enabled: boolean; session: string | null; conversationId: string | null; root: string; adapterPath: string | null }
 export default function DotBridgePanel({ conversationId, handlers }: { conversationId: string | null; handlers: DotHandlers }) {
@@ -8,6 +8,14 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState("");
+  const [labelWrites, setLabelWrites] = useState(dotLabelWritesAllowed);
+  function setLabelPermission(enabled: boolean) {
+    try {
+      if (enabled) localStorage.setItem(DOT_LABEL_PERMISSION, "enabled");
+      else localStorage.removeItem(DOT_LABEL_PERMISSION);
+      setLabelWrites(dotLabelWritesAllowed());
+    } catch (e) { setError(String(e)); }
+  }
   const latest = useRef(handlers); latest.current = handlers;
   const dispatcher = useRef<DotDispatcher>();
   if (!dispatcher.current) dispatcher.current = new DotDispatcher({
@@ -55,7 +63,10 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
   }, []);
   async function pair(id: string | null, allProjects = false) {
     setBusy(true); setError("");
-    try { setInfo(await invoke<Info>("dot_bridge_pair", { conversationId: id, allProjects })); }
+    try {
+      if (!id && !allProjects) setLabelPermission(false);
+      setInfo(await invoke<Info>("dot_bridge_pair", { conversationId: id, allProjects }));
+    }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
@@ -66,6 +77,9 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
     <button disabled={busy || info === null || info.enabled} onClick={() => void pair(null, true)}>전체 프로젝트 연결</button>{" "}
     <button disabled={busy || !info?.enabled} onClick={() => void pair(null)}>연결 끄기</button>
     {info?.enabled && <p>연결 대화: {info.conversationId === "*" ? "전체 프로젝트" : info.conversationId} · 탭을 바꿔도 연결 대상은 유지됩니다. {info.conversationId === "*" ? "앱을 재시작하면 자동으로 연결됩니다. 끄면 자동 연결도 멈춥니다." : "앱 재시작 후 다시 연결하세요."}</p>}
+    {info?.enabled && info.conversationId === "*" &&
+      <label><input type="checkbox" checked={labelWrites}
+        onChange={e => setLabelPermission(e.target.checked)} /> DOT 대화·폴더 이름 변경 허용</label>}
     {info?.enabled && info.conversationId !== "*" && <><p>DOT의 연결 PC 작업에 아래 상태 조회 명령을 전달하세요.</p>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{`node "${info.adapterPath}" status --root "${info.root}"`}</pre>
       <p>연결 끄기는 새 명령을 차단합니다. 실행 중인 작업은 별도로 정지하세요.</p></>}

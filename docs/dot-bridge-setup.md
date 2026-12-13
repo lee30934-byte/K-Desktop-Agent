@@ -48,3 +48,27 @@ node <ADAPTER> mcp --root <ROOT>
 - 설치·릴리스 전 승인은 별도다. 현재 소스의 기존 컴퓨터 제어 수정안도 설치본 적용 전이며, 외부 K-Personal-MCP 원본 수정은 이 연결기에 포함되지 않는다.
 
 공식 근거: [DOT PC·앱 연결](https://learn.chatgpt.com/docs/dots/computers-and-apps), [사용량·작업 제어](https://learn.chatgpt.com/docs/dots), [로컬 MCP 배포 제한](https://developers.openai.com/plugins/deploy/desktop-only).
+
+### RDP-free operations: label editing
+
+The desktop app must be running under its existing local account; no interactive
+RDP window is required for the spool protocol. This is not a boot-time service.
+A new installation or upgrade must use the separate **DOT label editing** switch
+under the all-project bridge. Existing pairing does not enable label editing.
+
+* `rename_folder`: exact project UUID; no conversation UUID.
+* `rename_conversation`: exact project and conversation UUIDs.
+* Both require the current explicitly observed session, a stable request UUID,
+  the exact previous label and a single-line new label. CLI options are
+  `--project`, `--conversation` (conversation only), `--session`,
+  `--id`, `--expected-name`, and `--new-name`, plus `--root`.
+* `renamed` means O2 updated the corresponding row and refreshed its in-app
+  label. Reinspect on conflict or ambiguous transport result. Do not issue a
+  fresh request after a timeout. No change to contents, paths, task states or
+  approvals is part of these commands.
+
+Follow-on operations need independent typed handlers and specific permissions:
+read-only project/queue summaries, organize (create/move/pin), and scheduling.
+Deletion, exporting chat contents, changing integrations/settings or approvals,
+and bulk task actions are not authorized by enabling label editing. No generic
+remote shell or UI-macro endpoint is part of this bridge.

@@ -156,3 +156,51 @@ test('actual status identifies pending approval only for the pinned conversation
   assert.equal((await h.status('paired')).approvalPending,true);
   assert.equal((await h.status('other')).approvalPending,false);
 });
+
+test('headless rename requires exact project, existing label, and an explicit current session', async () => {
+  const { root, c, dir } = await fixture();
+  const projectId = randomUUID(), id = randomUUID();
+  const input = { action:'rename_folder', id, session:c.session, projectId, expectedName:'Old', newName:'New' };
+  await assert.rejects(request(root,input), /scope/);
+  await fs.writeFile(path.join(root,'connection.json'), JSON.stringify({...c,conversationId:'*',heartbeatMs:Date.now()}));
+  await assert.rejects(request(root,{...input,session:randomUUID()}), /session/);
+  await assert.rejects(request(root,{...input,conversationId:c.conversationId}), /required/);
+  await assert.rejects(request(root,{...input,action:'rename_conversation'}), /required/);
+  await assert.rejects(request(root,{...input,expectedName:''}), /label/);
+  await assert.rejects(request(root,{...input,newName:' bad '}), /label/);
+  await assert.rejects(request(root,{...input,newName:'a\nb'}), /label/);
+  assert.deepEqual(await fs.readdir(dir),[]);
+  assert.equal((await request(root,input,{timeoutMs:1})).state,'pending');
+  const file = path.join(dir,`${id}.request.json`);
+  const payload = JSON.parse(await fs.readFile(file,'utf8'));
+  assert.deepEqual({...payload,createdAt:undefined},{id,session:c.session,conversationId:'',action:'rename_folder',projectId,expectedName:'Old',newName:'New',createdAt:undefined});
+  await assert.rejects(request(root,{...input,newName:'Other'}), /already belongs/);
+});
+test('unscoped dispatcher cannot turn a rename into a stop', async () => {
+  const d = new DotDispatcher({status:async()=>null,send:async()=>{},stop:async()=>{assert.fail('stop called');}},async()=>true);
+  await assert.rejects(d.dispatch(req('rename_folder')), /requires a scoped connection/);
+});
+
+test('actual O2 rename handler needs label permission and updates only the pinned title', async () => {
+  const projectId=randomUUID(), conversationId=randomUUID(), session=randomUUID();
+  let calls=0, allowed=false, revoked=false;
+  let rows=[{id:conversationId,folderId:projectId,title:'Old',other:'untouched'}, {id:'other',folderId:projectId,title:'Old',other:'keep'}];
+  const handler=await appHandlers({
+    dotLabelWritesAllowed:()=>allowed,
+    invoke:async()=>({enabled:!revoked,session,conversationId:'*'}),
+    renameProjectLabel:async(target:any, expected:any, name:any)=>{
+      assert.deepEqual(target,{projectId,conversationId});
+      assert.equal(expected,'Old');assert.equal(name,'New');calls++;
+    },
+    setConversations:(fn:any)=>{rows=fn(rows);},
+    buildFolderContext:async()=>assert.fail('metadata writes must not load project prompts'),
+  });
+  const r=req('rename_conversation',{projectId,conversationId,session,expectedName:'Old',newName:'New'});
+  await assert.rejects(handler.scoped(r), /not enabled/);
+  allowed=true;revoked=true;
+  await assert.rejects(handler.scoped(r), /revoked/);
+  revoked=false;
+  assert.deepEqual(await handler.scoped(r),{state:'renamed',projectId,conversationId,name:'New'});
+  assert.equal(calls,1);
+  assert.deepEqual(rows.map(x=>[x.title,x.other]),[['New','untouched'],['Old','keep']]);
+});

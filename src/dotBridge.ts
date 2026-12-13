@@ -1,8 +1,15 @@
+// Old all-project pairing must not silently grant newly introduced metadata writes.
+export const DOT_LABEL_PERMISSION = "kda_dot_label_writes_v1";
+export function dotLabelWritesAllowed(): boolean {
+  try { return localStorage.getItem(DOT_LABEL_PERMISSION) === "enabled"; }
+  catch { return false; }
+}
+
 export interface DotRequest {
   id: string; session: string; conversationId: string;
-  action: "status" | "send" | "stop"; createdAt: number;
+  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder"; createdAt: number;
   text?: string; mode?: "steer" | "queue";
-  projectId?: string; expectedTurnId?: string;
+  projectId?: string; expectedTurnId?: string; expectedName?: string; newName?: string;
 }
 export interface DotHandlers {
   canSend?(request: DotRequest): boolean;
@@ -32,6 +39,7 @@ export class DotDispatcher {
         await this.handlers.send(r.conversationId, r.text!, r.mode!);
         return { state: "submitted", detail: "KDA send handler returned. Inspect status for running/queued/failed; work is not confirmed complete." };
       }
+      if (r.action !== "stop") throw new Error("Project action requires a scoped connection");
       await this.handlers.stop(r.conversationId);
       return { state: "stopped", detail: "KDA turn stop confirmed; detached background processes require separate verification." };
     };
