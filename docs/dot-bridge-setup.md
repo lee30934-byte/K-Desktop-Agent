@@ -117,5 +117,18 @@ or queue. After a 10-minute grace period a job is recorded as missed, not sent
 late. Before attempting dispatch O2 claims the row atomically; ambiguous claims
 are never replayed after a crash. Turning off timed jobs invalidates that grant,
 and enabling again does not revive old jobs. A submitted turn ID is not a
-completion receipt. This bridge does not configure recurring schedules or
-change the legacy scheduler.
+completion receipt. This bridge does not alter the legacy scheduler.
+
+### Repeating project schedules
+
+`schedule_repeat` uses the same exact target, UTC first instant and explicit
+timed-jobs grant as a one-off job; add `--cadence daily|weekly` and `--count`
+(2–366 occurrences with the last due no later than 366 days from now). For
+Korea’s fixed UTC+09:00 clock the local hour stays the same. In a region that
+changes offsets the underlying UTC hour stays the same, not local wall time.
+
+The stable request ID becomes the series ID. O2 creates all occurrences in a
+single durable statement; each still has its own at-most-once claim and
+deadline. `schedule_cancel_series --schedule-id <series-id>` cancels only
+pending occurrences in the exact requested project and conversation. It
+does not interrupt a claimed/running job or touch another series.

@@ -1,4 +1,4 @@
-import { claimDotTimedJob, createDotTimedJob, cancelDotTimedJob, dotScheduleGrant, dotTimedJobsDue,
+import { claimDotTimedJob, createDotTimedJob, cancelDotTimedJob, createDotRepeatingJobs, cancelDotRepeatingJobs, dotScheduleGrant, dotTimedJobsDue,
   finishDotTimedJob, listDotTimedJobs, validDotDueTime } from "./dotSchedule";
 import { DOT_QUEUE_PERMISSION, DOT_STRUCTURE_PERMISSION, dotOperationAllowed, dotLabelWritesAllowed } from "./dotBridge";
 import { Fragment } from "react";
@@ -6094,8 +6094,8 @@ export default function App() {
         return { state: "created", id: r.id };
       }
       if (!projectId) throw Error("exact project required");
-      if (r.action === "schedule_list" || r.action === "schedule_once" || r.action === "schedule_cancel") {
-        if (!id || (r.action !== "schedule_cancel" && (await getConversationFolderState(id))?.folderId !== projectId) ||
+      if (r.action === "schedule_list" || r.action === "schedule_once" || r.action === "schedule_repeat" || r.action === "schedule_cancel" || r.action === "schedule_cancel_series") {
+        if (!id || (r.action !== "schedule_cancel" && r.action !== "schedule_cancel_series" && (await getConversationFolderState(id))?.folderId !== projectId) ||
             Date.now() >= expiresAt) throw Error("Project binding changed or expired");
         if (r.action === "schedule_list") return { state:"listed", ...(await listDotTimedJobs(projectId,id,r.page ?? 0)) };
         const grant = dotScheduleGrant();
@@ -6103,13 +6103,24 @@ export default function App() {
         const scope = await invoke<{ enabled:boolean; session:string; conversationId:string }>("dot_bridge_info");
         if (!scope.enabled || scope.session !== r.session || scope.conversationId !== "*" ||
             Date.now() >= expiresAt || dotScheduleGrant() !== grant) throw Error("Project connection revoked or expired");
+        if (r.action === "schedule_cancel_series") {
+          if (!r.scheduleId) throw Error("Exact schedule series ID required");
+          const cancelled = await cancelDotRepeatingJobs(r.scheduleId,projectId,id);
+          return {state:"series_cancelled",id:r.scheduleId,cancelled};
+        }
         if (r.action === "schedule_cancel") {
           if (!r.scheduleId) throw Error("Exact schedule ID required");
           await cancelDotTimedJob(r.scheduleId,projectId,id);
           return { state:"schedule_cancelled", id:r.scheduleId };
         }
         if (r.dueAt === undefined || !validDotDueTime(r.dueAt) || !r.text?.trim()) throw Error("Invalid timed job");
-        await createDotTimedJob({id:r.id,projectId,conversationId:id,grant,dueAt:r.dueAt,text:r.text,createdAt:r.createdAt});
+        const row={id:r.id,projectId,conversationId:id,grant,dueAt:r.dueAt,text:r.text,createdAt:r.createdAt};
+        if (r.action === "schedule_repeat") {
+          if (!r.cadence || r.occurrenceCount === undefined) throw Error("Exact interval and count required");
+          await createDotRepeatingJobs(row,r.cadence,r.occurrenceCount);
+          return {state:"series_scheduled",id:r.id,firstDueAt:r.dueAt,cadence:r.cadence,count:r.occurrenceCount};
+        }
+        await createDotTimedJob(row);
         return {state:"scheduled",id:r.id,dueAt:r.dueAt};
       }
       if (r.action === "move_folder" || r.action === "move_conversation") {

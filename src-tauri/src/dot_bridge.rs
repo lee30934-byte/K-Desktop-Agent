@@ -145,12 +145,20 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
         Some("schedule_list") if multi => {
             if !r["page"].as_u64().is_some_and(|page| page <= 1000) { return Err("invalid page".into()); }
         },
-        Some("schedule_cancel") if multi => {
+        Some("schedule_cancel"|"schedule_cancel_series") if multi => {
             if !uuid_field("scheduleId") { return Err("exact schedule ID required".into()); }
         },
-        Some("schedule_once") if multi => {
+        Some("schedule_once"|"schedule_repeat") if multi => {
             let due = r["dueAt"].as_u64().ok_or("missing UTC time")?;
             if due < time + 1000 || due > time + 366 * 86_400_000 { return Err("invalid UTC time".into()); }
+            if r["action"] == "schedule_repeat" {
+                let step = match r["cadence"].as_str() {
+                    Some("daily") => 86_400_000, Some("weekly") => 604_800_000,
+                    _ => return Err("invalid cadence".into()),
+                };
+                let count = r["occurrenceCount"].as_u64().filter(|n| (2..=366).contains(n)).ok_or("invalid count")?;
+                if due + (count-1)*step > time + 366 * 86_400_000 { return Err("recurrence outside window".into()); }
+            }
             let text = r["text"].as_str().ok_or("missing scheduled instruction")?;
             if text.trim().is_empty() || text.len() > 12_000 { return Err("invalid scheduled instruction".into()); }
         },
@@ -350,6 +358,28 @@ mod tests {
         assert!(validate(&r,&s,&id,now()).is_err());
         r["expectedQueueId"] = json!(uuid::Uuid::new_v4().to_string());
         assert!(validate(&r,&s,&id,now()).is_ok());
+    }
+    #[test] fn repeating_schedule_native_validation() {
+        let mut s = fixture();
+        let mut r = request(&s);
+        let id = r["id"].as_str().unwrap().to_owned();
+        let t = now();
+        s.conversation = "*".into();
+        r["projectId"] = json!(uuid::Uuid::new_v4().to_string());
+        r["action"] = json!("schedule_repeat");
+        r["dueAt"] = json!(t + 60_000);
+        r["cadence"] = json!("weekly");
+        r["occurrenceCount"] = json!(4);
+        assert!(validate(&r,&s,&id,t).is_ok());
+        r["occurrenceCount"] = json!(54);
+        assert!(validate(&r,&s,&id,t).is_err());
+        r["occurrenceCount"] = json!(3);
+        r["cadence"] = json!("hourly");
+        assert!(validate(&r,&s,&id,t).is_err());
+        r["action"] = json!("schedule_cancel_series");
+        assert!(validate(&r,&s,&id,t).is_err());
+        r["scheduleId"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,t).is_ok());
     }
     #[test] fn invalid_mode_and_text_are_rejected() {
         let s=fixture();let mut r=request(&s);r["mode"]=json!("execute");

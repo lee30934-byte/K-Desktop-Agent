@@ -1,3 +1,9 @@
+## [0.7.98] - 2026-12-13
+
+- Add screen-free daily and weekly O2 schedules with an explicit count and bounded UTC window.
+- Preserve existing one-off jobs, cancel only exact pending series occurrences, and prevent duplicate dispatch.
+- Add regression coverage for exact project start/stop receipts and approval scope.
+
 ## [0.7.97] - 2026-12-13
 
 - Add explicit screen-free O2 project and conversation inventory, labels, pins, creation and moves.

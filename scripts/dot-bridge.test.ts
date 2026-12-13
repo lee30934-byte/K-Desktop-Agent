@@ -280,3 +280,39 @@ test('timed jobs require a future UTC instant, exact scope, and a stable authori
  const l=JSON.parse(await fs.readFile(path.join(dir,`${listId}.request.json`),'utf8'));
  assert.equal(l.page,0); assert.equal('text' in l,false);
 });
+
+test('recurring jobs keep cadence, count, scope and series id explicit', async()=>{
+ const {root,c,dir}=await fixture();
+ await fs.writeFile(path.join(root,'connection.json'),JSON.stringify({...c,conversationId:'*',heartbeatMs:Date.now()}));
+ const i={action:'schedule_repeat',projectId:randomUUID(),conversationId:c.conversationId,id:randomUUID(),
+  session:c.session,text:'fixture only',dueAt:Date.now()+60_000,cadence:'weekly',occurrenceCount:4};
+ await assert.rejects(request(root,{...i,cadence:'hourly'}),/recurrence/);
+ await assert.rejects(request(root,{...i,occurrenceCount:1}),/recurrence/);
+ await assert.rejects(request(root,{...i,occurrenceCount:54}),/recurrence/);
+ await request(root,i,{timeoutMs:1});
+ const job=JSON.parse(await fs.readFile(path.join(dir,`${i.id}.request.json`),'utf8'));
+ assert.equal(job.id,i.id);assert.equal(job.cadence,'weekly');assert.equal(job.occurrenceCount,4);
+ await assert.rejects(request(root,{...i,occurrenceCount:5}),/another command/);
+ const cancel={...i,action:'schedule_cancel_series',id:randomUUID()};
+ await assert.rejects(request(root,cancel),/exact schedule ID/i);
+ await request(root,{...cancel,scheduleId:i.id},{timeoutMs:1});
+ const requestBody=JSON.parse(await fs.readFile(path.join(dir,`${cancel.id}.request.json`),'utf8'));
+ assert.equal(requestBody.scheduleId,i.id); assert.equal('text' in requestBody,false);
+});
+test('scoped start and stop receipts use only the requested conversation and exact active turn',async()=>{
+ const projectId=randomUUID(), conversationId=randomUUID(), turnId=randomUUID(), session=randomUUID();
+ const started:any[]=[], stopped:any[]=[];
+ const h=await appHandlers({
+  getConversationFolderState:async(id:string)=>{assert.equal(id,conversationId);return {folderId:projectId};},
+  buildFolderContext:async(id:string,opts:any)=>{assert.equal(id,conversationId);assert.equal(opts.expectedFolderId,projectId);assert.equal(opts.allowAttachments,false);},
+  conversationTurnGateRef:{current:{isActive:()=>false,runs:new Map(),paused:new Set(),queues:new Map()}},
+  invoke:async()=>({enabled:true,session,conversationId:'*'}),
+  requestConversationStop:async(...args:any[])=>{stopped.push(args);},
+  handleSendMessage:async(text:string,_:any,opts:any)=>{started.push([text,opts.conversationId,opts.scoped.projectId]);opts.scoped.submitted(turnId);},
+ });
+ assert.deepEqual(await h.scoped(req('send',{projectId,conversationId,session,mode:'queue',text:'fixture only'})),{state:'submitted',turnId});
+ assert.deepEqual(await h.scoped(req('stop',{projectId,conversationId,session,expectedTurnId:turnId})),{state:'stopped',turnId});
+ await assert.rejects(h.scoped(req('stop',{projectId,conversationId,session:randomUUID(),expectedTurnId:turnId})),/revoked/);
+ assert.deepEqual(started,[['fixture only',conversationId,projectId]]);
+ assert.deepEqual(stopped,[[conversationId,turnId]]);
+});

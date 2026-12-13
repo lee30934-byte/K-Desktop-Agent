@@ -14,9 +14,9 @@ export function dotOperationAllowed(key: string): boolean {
 
 export interface DotRequest {
   id: string; session: string; conversationId: string;
-  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder" | "list_projects" | "list_conversations" | "set_pin" | "create_folder" | "create_conversation" | "move_folder" | "move_conversation" | "queue_list" | "queue_pause" | "queue_resume" | "queue_cancel" | "schedule_list" | "schedule_once" | "schedule_cancel"; createdAt: number;
+  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder" | "list_projects" | "list_conversations" | "set_pin" | "create_folder" | "create_conversation" | "move_folder" | "move_conversation" | "queue_list" | "queue_pause" | "queue_resume" | "queue_cancel" | "schedule_list" | "schedule_once" | "schedule_cancel" | "schedule_repeat" | "schedule_cancel_series"; createdAt: number;
   text?: string; mode?: "steer" | "queue";
-  dueAt?: number; scheduleId?: string;
+  dueAt?: number; scheduleId?: string; cadence?: "daily" | "weekly"; occurrenceCount?: number;
   expectedParent?: string; destination?: string; expectedQueueId?: string;
   projectId?: string; expectedTurnId?: string; expectedName?: string; newName?: string; page?: number; expectedPinned?: boolean; pinned?: boolean;
 }

@@ -1,6 +1,6 @@
 [package]
 name = "k-desktop-agent"
-version = "0.7.97"
+version = "0.7.98"
 description = "K Desktop Agent - personal automation chat app"
 authors = ["K"]
 edition = "2021"
