@@ -7,9 +7,9 @@ export function dotLabelWritesAllowed(): boolean {
 
 export interface DotRequest {
   id: string; session: string; conversationId: string;
-  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder"; createdAt: number;
+  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder" | "list_projects" | "list_conversations" | "set_pin"; createdAt: number;
   text?: string; mode?: "steer" | "queue";
-  projectId?: string; expectedTurnId?: string; expectedName?: string; newName?: string;
+  projectId?: string; expectedTurnId?: string; expectedName?: string; newName?: string; page?: number; expectedPinned?: boolean; pinned?: boolean;
 }
 export interface DotHandlers {
   canSend?(request: DotRequest): boolean;

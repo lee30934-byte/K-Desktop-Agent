@@ -661,6 +661,36 @@ export async function createFolder(
   };
 }
 
+export async function listDotProjectLabels(projectId: string, page: number) {
+  const database = await initDB();
+  const limit = 100;
+  const offset = page * limit;
+  if (!projectId) {
+    const rows = await database.select<{ id: string; name: string; parentId: string | null }[]>(
+      `SELECT id, name, parent_id AS parentId FROM folders ORDER BY id LIMIT ? OFFSET ?`, [limit + 1, offset],
+    );
+    return { projects: rows.slice(0, limit), nextPage: rows.length > limit ? page + 1 : null };
+  }
+  const projects = await database.select<{ id: string }[]>(`SELECT id FROM folders WHERE id = ?`, [projectId]);
+  if (!projects.length) throw new Error("Unknown project");
+  const rows = await database.select<{ id: string; title: string; pinned: number }[]>(
+    `SELECT id, title, is_favorite AS pinned FROM conversations WHERE folder_id = ? ORDER BY id LIMIT ? OFFSET ?`,
+    [projectId, limit + 1, offset],
+  );
+  return { conversations: rows.slice(0, limit).map(row => ({ ...row, pinned: row.pinned === 1 })),
+    nextPage: rows.length > limit ? page + 1 : null };
+}
+
+export async function setDotConversationPin(projectId: string, id: string, expected: boolean, pinned: boolean) {
+  const database = await initDB();
+  const result = await database.execute(
+    `UPDATE conversations SET is_favorite = ? WHERE id = ? AND folder_id = ?
+      AND COALESCE(is_favorite, 0) = ? AND EXISTS (SELECT 1 FROM folders WHERE id = ?)`,
+    [Number(pinned), id, projectId, Number(expected), projectId],
+  );
+  if (result.rowsAffected !== 1) throw new Error("Conversation moved, is missing, or its pin changed");
+}
+
 /** Compare-and-set on the app connection; never rename a moved conversation or stale label. */
 export async function renameProjectLabel(
   target: { projectId: string; conversationId?: string },

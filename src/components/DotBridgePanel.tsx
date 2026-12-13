@@ -42,7 +42,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
             outcome = ({ submitted: "전달됨", stopped: "정지 확인", failed: "실패", cancelled: "취소됨", unknown: "결과 미확인" } as Record<string, string>)[state ?? ""] ?? "상태 조회";
             return reply(result);
           };
-          const job = r.projectId && latest.current.scoped
+          const job = (r.projectId || r.action === "list_projects") && latest.current.scoped
             ? (async () => {
                 const state = await invoke<Info>("dot_bridge_info");
                 if (!state.enabled || state.session !== r.session || state.conversationId !== "*") throw Error("Project connection changed");
@@ -79,7 +79,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
     {info?.enabled && <p>연결 대화: {info.conversationId === "*" ? "전체 프로젝트" : info.conversationId} · 탭을 바꿔도 연결 대상은 유지됩니다. {info.conversationId === "*" ? "앱을 재시작하면 자동으로 연결됩니다. 끄면 자동 연결도 멈춥니다." : "앱 재시작 후 다시 연결하세요."}</p>}
     {info?.enabled && info.conversationId === "*" &&
       <label><input type="checkbox" checked={labelWrites}
-        onChange={e => setLabelPermission(e.target.checked)} /> DOT 대화·폴더 이름 변경 허용</label>}
+        onChange={e => setLabelPermission(e.target.checked)} /> DOT 이름 변경·대화 고정 허용</label>}
     {info?.enabled && info.conversationId !== "*" && <><p>DOT의 연결 PC 작업에 아래 상태 조회 명령을 전달하세요.</p>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{`node "${info.adapterPath}" status --root "${info.root}"`}</pre>
       <p>연결 끄기는 새 명령을 차단합니다. 실행 중인 작업은 별도로 정지하세요.</p></>}

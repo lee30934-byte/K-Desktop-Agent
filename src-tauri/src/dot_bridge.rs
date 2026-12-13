@@ -105,10 +105,12 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
     let multi = s.conversation == "*";
     let uuid_field = |key: &str| r[key].as_str().is_some_and(|v| uuid::Uuid::parse_str(v).is_ok());
     if multi {
-        let folder_only = r["action"] == "rename_folder";
-        if !uuid_field("projectId") || (if folder_only {
-            r["conversationId"].as_str() != Some("")
-        } else { !uuid_field("conversationId") }) { return Err("exact target required".into()); }
+        let project_list = r["action"] == "list_projects";
+        let folder_only = r["action"] == "rename_folder" || r["action"] == "list_conversations" || project_list;
+        if (if project_list { r["projectId"].as_str() != Some("") } else { !uuid_field("projectId") }) ||
+            (if folder_only { r["conversationId"].as_str() != Some("") } else { !uuid_field("conversationId") }) {
+            return Err("exact target required".into());
+        }
         if r["action"] == "stop" && !uuid_field("expectedTurnId") { return Err("exact turn required".into()); }
         if r["action"] == "send" && r["mode"] != "queue" { return Err("steering not permitted in project mode".into()); }
     } else if r["conversationId"].as_str()!=Some(&s.conversation) {
@@ -118,6 +120,12 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
     if t>time+2000 || time.saturating_sub(t)>15_000 { return Err("request expired; do not auto-retry".into()); }
     match r["action"].as_str() {
         Some("status"|"stop") => {},
+        Some("list_projects"|"list_conversations") if multi => {
+            if !r["page"].as_u64().is_some_and(|page| page <= 1000) { return Err("invalid page".into()); }
+        },
+        Some("set_pin") if multi => {
+            if !r["pinned"].is_boolean() || !r["expectedPinned"].is_boolean() { return Err("missing pin state".into()); }
+        },
         Some("rename_folder"|"rename_conversation") if multi => {
             let expected = r["expectedName"].as_str().ok_or("missing expected label")?;
             let new_name = r["newName"].as_str().ok_or("missing new label")?;

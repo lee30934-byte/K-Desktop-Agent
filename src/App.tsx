@@ -72,6 +72,8 @@ import {
   createFolder,
   renameFolder,
   renameProjectLabel,
+  listDotProjectLabels,
+  setDotConversationPin,
   deleteFolder,
   moveFolder,
   setFolderColor,
@@ -6010,7 +6012,24 @@ export default function App() {
       const id = r.conversationId;
       const projectId = r.projectId;
       const expiresAt = r.createdAt + 15000;
+      if (r.action === "list_projects" || r.action === "list_conversations") {
+        const page = r.page ?? 0;
+        if (id !== "" || !Number.isSafeInteger(page) || page < 0 || page > 1000 ||
+            (r.action === "list_projects" ? projectId !== "" : !projectId)) throw Error("invalid inventory request");
+        return { state: "listed", ...(await listDotProjectLabels(projectId ?? "", page)) };
+      }
       if (!projectId) throw Error("exact project required");
+      if (r.action === "set_pin") {
+        const { expectedPinned, pinned } = r;
+        if (!dotLabelWritesAllowed() || typeof expectedPinned !== "boolean" || typeof pinned !== "boolean" || !id)
+          throw Error("pin edits are not allowed or the input is invalid");
+        const scope = await invoke<{ enabled: boolean; session: string; conversationId: string }>("dot_bridge_info");
+        if (!scope.enabled || scope.session !== r.session || scope.conversationId !== "*" ||
+            Date.now() >= expiresAt || !dotLabelWritesAllowed()) throw Error("Project connection revoked or expired");
+        await setDotConversationPin(projectId, id, expectedPinned, pinned);
+        setConversations(prev => prev.map(c => c.id === id && c.folderId === projectId ? { ...c, isFavorite: pinned } : c));
+        return { state: "pin_updated", projectId, conversationId: id, pinned };
+      }
       if (r.action === "rename_conversation" || r.action === "rename_folder") {
         if (!dotLabelWritesAllowed()) throw Error("O2 label writes are not enabled");
         const folderOnly = r.action === "rename_folder";

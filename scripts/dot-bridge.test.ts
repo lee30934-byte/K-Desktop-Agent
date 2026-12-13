@@ -204,3 +204,22 @@ test('actual O2 rename handler needs label permission and updates only the pinne
   assert.equal(calls,1);
   assert.deepEqual(rows.map(x=>[x.title,x.other]),[['New','untouched'],['Old','keep']]);
 });
+
+test('inventory paging is scoped and pin changes are explicit, never toggles', async () => {
+  const { root, c, dir } = await fixture();
+  const projectId=randomUUID(), id=randomUUID();
+  await assert.rejects(request(root,{action:'list_projects'}),/scope/);
+  await fs.writeFile(path.join(root,'connection.json'),JSON.stringify({...c,conversationId:'*',heartbeatMs:Date.now()}));
+  await assert.rejects(request(root,{action:'list_projects',projectId}),/required/);
+  await assert.rejects(request(root,{action:'list_conversations',page:0}),/required/);
+  await assert.rejects(request(root,{action:'list_projects',page:1001}),/page/);
+  assert.deepEqual(await fs.readdir(dir),[]);
+  await request(root,{action:'list_projects',id,page:1},{timeoutMs:1});
+  const raw=JSON.parse(await fs.readFile(path.join(dir,`${id}.request.json`),'utf8'));
+  assert.equal(raw.projectId,'');assert.equal(raw.conversationId,'');assert.equal(raw.page,1);
+  const pin={action:'set_pin',projectId,conversationId:c.conversationId,session:c.session,id:randomUUID(),pinned:true};
+  await assert.rejects(request(root,pin),/old and new/);
+  await request(root,{...pin,expectedPinned:false},{timeoutMs:1});
+  const pr=JSON.parse(await fs.readFile(path.join(dir,`${pin.id}.request.json`),'utf8'));
+  assert.equal(pr.expectedPinned,false);assert.equal(pr.pinned,true);
+});

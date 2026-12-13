@@ -72,3 +72,10 @@ read-only project/queue summaries, organize (create/move/pin), and scheduling.
 Deletion, exporting chat contents, changing integrations/settings or approvals,
 and bulk task actions are not authorized by enabling label editing. No generic
 remote shell or UI-macro endpoint is part of this bridge.
+
+* `list_projects` lists IDs, names and parent IDs; omit project and conversation.
+  `list_conversations` requires a project UUID and returns just IDs, titles and
+  pin states. Each list returns at most 100 entries; follow `nextPage`.
+* `set_pin` requires the project/conversation UUIDs, exact session, stable UUID
+  request ID, and explicit previous/desired states (`--expected-pinned` and
+  `--pinned`, each true or false). The rename/pin option governs both mutations.
