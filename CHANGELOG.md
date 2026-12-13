@@ -1,3 +1,9 @@
+## [0.7.99] - 2026-12-13
+
+- Add separately authorized screen-free control for conversations outside project folders.
+- Keep requests bound to exact folderless conversations; moved conversations fail closed.
+- Preserve the existing interrupted-turn recovery and explicit stop behavior.
+
 ## [0.7.98] - 2026-12-13
 
 - Add screen-free daily and weekly O2 schedules with an explicit count and bounded UTC window.
