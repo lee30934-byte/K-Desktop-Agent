@@ -191,11 +191,15 @@ check(
     /^\s*folderSystemPrompt,$/m.test(appCode),
 );
 {
-  const body = near("scoped: async r =>", 0, 3600);
+  const begin = appCode.indexOf("scoped: async r =>");
+  const end = appCode.indexOf("    stopAll: async", begin);
+  const body = begin >= 0 && end > begin ? appCode.slice(begin,end) : "";
+  const stop = body.slice(body.indexOf('if (r.action === "stop"'));
   check("Dot scope verifies folder ownership without automatic attachments",
     /await buildFolderContext\(id, \{ allowAttachments: false, automated: true, expectedFolderId: projectId \}\)/.test(body) &&
-      /dot_bridge_info/.test(body) && /scope\.session !== r\.session/.test(body) &&
-      body.indexOf("dot_bridge_info") < body.indexOf("await requestConversationStop"));
+      /getConversationFolderState\(id\)\)\?\.folderId !== projectId/.test(body) &&
+      /dot_bridge_info/.test(stop) && /scope\.session !== r\.session/.test(stop) &&
+      stop.indexOf("dot_bridge_info") < stop.indexOf("await requestConversationStop"));
 }
 {
   const body = near("const sendTelegramTurn", 0, 6000);
