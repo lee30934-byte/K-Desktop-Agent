@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { DOT_SCHEDULE_GRANT, dotScheduleGrant } from "../dotSchedule";
-import { DOT_STRUCTURE_PERMISSION, DOT_QUEUE_PERMISSION, dotOperationAllowed, DOT_LABEL_PERMISSION, dotLabelWritesAllowed, DotDispatcher, type DotHandlers, type DotRequest } from "../dotBridge";
+import { DOT_ROOT_PERMISSION, DOT_STRUCTURE_PERMISSION, DOT_QUEUE_PERMISSION, dotOperationAllowed, DOT_LABEL_PERMISSION, dotLabelWritesAllowed, DotDispatcher, type DotHandlers, type DotRequest } from "../dotBridge";
 
 interface Info { enabled: boolean; session: string | null; conversationId: string | null; root: string; adapterPath: string | null }
 export default function DotBridgePanel({ conversationId, handlers }: { conversationId: string | null; handlers: DotHandlers }) {
@@ -19,6 +19,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
       setTimedJobs(!!dotScheduleGrant());
     } catch (e) { setError(String(e)); }
   }
+  const [rootScope, setRootScope] = useState(() => dotOperationAllowed(DOT_ROOT_PERMISSION));
   const [queueWrites, setQueueWrites] = useState(() => dotOperationAllowed(DOT_QUEUE_PERMISSION));
   function setOperationPermission(key: string, enabled: boolean) {
     try {
@@ -26,6 +27,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
       else localStorage.removeItem(key);
       setStructureWrites(dotOperationAllowed(DOT_STRUCTURE_PERMISSION));
       setQueueWrites(dotOperationAllowed(DOT_QUEUE_PERMISSION));
+      setRootScope(dotOperationAllowed(DOT_ROOT_PERMISSION));
     } catch (e) { setError(String(e)); }
   }
   function setLabelPermission(enabled: boolean) {
@@ -61,14 +63,16 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
             outcome = ({ submitted: "전달됨", stopped: "정지 확인", failed: "실패", cancelled: "취소됨", unknown: "결과 미확인" } as Record<string, string>)[state ?? ""] ?? "상태 조회";
             return reply(result);
           };
-          const job = (r.projectId || r.action === "list_projects" || r.action === "create_folder") && latest.current.scoped
+          const job = (r.projectId || r.action === "list_projects" || r.action === "create_folder" || r.action.startsWith("root_")) && latest.current.scoped
             ? (async () => {
                 const state = await invoke<Info>("dot_bridge_info");
                 if (!state.enabled || state.session !== r.session || state.conversationId !== "*") throw Error("Project connection changed");
                 if (Date.now() - r.createdAt > 15000 || r.createdAt > Date.now() + 2000) throw Error("Expired project request");
                 return latest.current.scoped!(r);
               })()
-            : dispatcher.current!.dispatch(r);
+            : r.action.startsWith("root_")
+              ? Promise.reject(Error("Root handler unavailable"))
+              : dispatcher.current!.dispatch(r);
           void job.then(report, e => {
             if (!closed) setError(String(e));
             return report({ state: "failed", error: String(e) });
@@ -87,6 +91,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
         setLabelPermission(false);
         setOperationPermission(DOT_STRUCTURE_PERMISSION, false);
         setOperationPermission(DOT_QUEUE_PERMISSION, false);
+        setOperationPermission(DOT_ROOT_PERMISSION, false);
         setTimedJobPermission(false);
       }
       setInfo(await invoke<Info>("dot_bridge_pair", { conversationId: id, allProjects }));
@@ -105,6 +110,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
       <label><input type="checkbox" checked={labelWrites}
         onChange={e => setLabelPermission(e.target.checked)} /> DOT 이름 변경·대화 고정 허용</label>}
     {info?.enabled && info.conversationId === "*" && <div>
+      <label><input type="checkbox" checked={rootScope} onChange={e => setOperationPermission(DOT_ROOT_PERMISSION, e.target.checked)} /> DOT 폴더 밖 대화 조회·제어 허용</label>
       <label><input type="checkbox" checked={structureWrites} onChange={e => setOperationPermission(DOT_STRUCTURE_PERMISSION, e.target.checked)} /> DOT 생성·이동 허용</label>
       <label><input type="checkbox" checked={queueWrites} onChange={e => setOperationPermission(DOT_QUEUE_PERMISSION, e.target.checked)} /> DOT 대기열 제어 허용</label>
       <label><input type="checkbox" checked={timedJobs} onChange={e => setTimedJobPermission(e.target.checked)} /> DOT 시간 지정 예약 허용</label>

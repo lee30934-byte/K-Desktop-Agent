@@ -703,6 +703,25 @@ export async function moveDotOrganizationTarget(kind: "folder" | "conversation",
   if (result.rowsAffected !== 1) throw Error("Target changed, destination missing, or the move would form a cycle");
 }
 
+export async function listDotRootConversations(page: number) {
+  const database = await initDB();
+  const limit = 100;
+  const rows = await database.select<{ id: string; title: string; pinned: number }[]>(
+    `SELECT id,title,is_favorite AS pinned FROM conversations
+      WHERE folder_id IS NULL ORDER BY id LIMIT ? OFFSET ?`, [limit + 1, page * limit],
+  );
+  return { conversations: rows.slice(0, limit).map(row => ({ ...row, pinned: row.pinned === 1 })),
+    nextPage: rows.length > limit ? page + 1 : null };
+}
+
+export async function renameDotRootConversation(id: string, expected: string, name: string) {
+  const database = await initDB();
+  const r = await database.execute(
+    `UPDATE conversations SET title = ? WHERE id = ? AND folder_id IS NULL AND title = ?`, [name, id, expected],
+  );
+  if (r.rowsAffected !== 1) throw new Error("Root conversation moved, missing, or its label changed");
+}
+
 export async function listDotProjectLabels(projectId: string, page: number) {
   const database = await initDB();
   const limit = 100;

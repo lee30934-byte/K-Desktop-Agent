@@ -106,16 +106,17 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
     let uuid_field = |key: &str| r[key].as_str().is_some_and(|v| uuid::Uuid::parse_str(v).is_ok());
     if multi {
         let action = r["action"].as_str().unwrap_or_default();
+        let root_operation = matches!(action,"root_list"|"root_status"|"root_send"|"root_stop"|"root_rename"|"root_move");
         let project_list = action == "list_projects";
-        let folder_only = matches!(action,"rename_folder"|"list_conversations"|"create_folder"|"create_conversation"|"move_folder") || project_list;
-        let allowed_project = if project_list { r["projectId"].as_str() == Some("") }
+        let folder_only = matches!(action,"rename_folder"|"list_conversations"|"create_folder"|"create_conversation"|"move_folder") || project_list || action == "root_list";
+        let allowed_project = if project_list || root_operation { r["projectId"].as_str() == Some("") }
             else { uuid_field("projectId") || (action == "create_folder" && r["projectId"].as_str() == Some("")) };
         if !allowed_project ||
             (if folder_only { r["conversationId"].as_str() != Some("") } else { !uuid_field("conversationId") }) {
             return Err("exact target required".into());
         }
-        if r["action"] == "stop" && !uuid_field("expectedTurnId") { return Err("exact turn required".into()); }
-        if r["action"] == "send" && r["mode"] != "queue" { return Err("steering not permitted in project mode".into()); }
+        if matches!(action,"stop"|"root_stop") && !uuid_field("expectedTurnId") { return Err("exact turn required".into()); }
+        if matches!(action,"send"|"root_send") && r["mode"] != "queue" { return Err("steering not permitted in project mode".into()); }
     } else if r["conversationId"].as_str()!=Some(&s.conversation) {
         return Err("wrong conversation".into());
     }
@@ -123,7 +124,7 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
     if t>time+2000 || time.saturating_sub(t)>15_000 { return Err("request expired; do not auto-retry".into()); }
     match r["action"].as_str() {
         Some("status"|"stop") => {},
-        Some("list_projects"|"list_conversations") if multi => {
+        Some("list_projects"|"list_conversations"|"root_list") if multi => {
             if !r["page"].as_u64().is_some_and(|page| page <= 1000) { return Err("invalid page".into()); }
         },
         Some("set_pin") if multi => {
@@ -141,7 +142,10 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
                 return Err("invalid move targets".into());
             }
         },
-        Some("queue_list") if multi => {},
+        Some("queue_list"|"root_status"|"root_stop") if multi => {},
+        Some("root_move") if multi => {
+            if !uuid_field("destination") { return Err("invalid root destination".into()); }
+        },
         Some("schedule_list") if multi => {
             if !r["page"].as_u64().is_some_and(|page| page <= 1000) { return Err("invalid page".into()); }
         },
@@ -167,7 +171,7 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
                 return Err("exact queue item required".into());
             }
         },
-        Some("rename_folder"|"rename_conversation") if multi => {
+        Some("rename_folder"|"rename_conversation"|"root_rename") if multi => {
             let expected = r["expectedName"].as_str().ok_or("missing expected label")?;
             let new_name = r["newName"].as_str().ok_or("missing new label")?;
             if expected.trim().is_empty() || expected.len() > 4096 ||
@@ -176,7 +180,7 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
                 return Err("invalid label".into());
             }
         },
-        Some("send") => {
+        Some("send"|"root_send") if r["action"] == "send" || multi => {
             let text=r["text"].as_str().ok_or("missing text")?;
             if text.trim().is_empty() || text.len()>12_000 {return Err("invalid text length".into());}
             if !matches!(r["mode"].as_str(),Some("steer"|"queue")) {return Err("invalid mode".into());}
@@ -204,7 +208,7 @@ fn scan(s: &Session) -> Result<Vec<Value>,String> {
         if pending.len()>=8 {break;}
     }
     // A stop in the same batch preempts older queued requests in the frontend.
-    pending.sort_by_key(|r|(r["action"]!="stop",r["createdAt"].as_u64().unwrap_or(0)));
+    pending.sort_by_key(|r|(r["action"]!="stop" && r["action"]!="root_stop",r["createdAt"].as_u64().unwrap_or(0)));
     Ok(pending)
 }
 #[tauri::command]
@@ -358,6 +362,29 @@ mod tests {
         assert!(validate(&r,&s,&id,now()).is_err());
         r["expectedQueueId"] = json!(uuid::Uuid::new_v4().to_string());
         assert!(validate(&r,&s,&id,now()).is_ok());
+    }
+    #[test] fn root_operations_require_all_projects_and_exact_null_scope() {
+        let mut s = fixture();
+        let mut r = request(&s);
+        let id = r["id"].as_str().unwrap().to_owned();
+        let t = now();
+        r["action"] = json!("root_status");
+        r["projectId"] = json!("");
+        assert!(validate(&r,&s,&id,t).is_err());
+        s.conversation = "*".into();
+        r["conversationId"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,t).is_ok());
+        r["projectId"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,t).is_err());
+        r["projectId"] = json!("");
+        r["action"] = json!("root_stop");
+        assert!(validate(&r,&s,&id,t).is_err());
+        r["expectedTurnId"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,t).is_ok());
+        r["action"] = json!("root_move");
+        assert!(validate(&r,&s,&id,t).is_err());
+        r["destination"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(validate(&r,&s,&id,t).is_ok());
     }
     #[test] fn repeating_schedule_native_validation() {
         let mut s = fixture();

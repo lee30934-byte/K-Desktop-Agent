@@ -1,6 +1,6 @@
 import { claimDotTimedJob, createDotTimedJob, cancelDotTimedJob, createDotRepeatingJobs, cancelDotRepeatingJobs, dotScheduleGrant, dotTimedJobsDue,
   finishDotTimedJob, listDotTimedJobs, validDotDueTime } from "./dotSchedule";
-import { DOT_QUEUE_PERMISSION, DOT_STRUCTURE_PERMISSION, dotOperationAllowed, dotLabelWritesAllowed } from "./dotBridge";
+import { DOT_ROOT_PERMISSION, DOT_QUEUE_PERMISSION, DOT_STRUCTURE_PERMISSION, dotOperationAllowed, dotLabelWritesAllowed } from "./dotBridge";
 import { Fragment } from "react";
 import { Notice, NoticeStack, Button, SlideOver } from "./ui";
 import { Icon } from "./ui/icons";
@@ -75,6 +75,8 @@ import {
   renameFolder,
   renameProjectLabel,
   listDotProjectLabels,
+  listDotRootConversations,
+  renameDotRootConversation,
   createDotOrganizationTarget,
   moveDotOrganizationTarget,
   setDotConversationPin,
@@ -3074,7 +3076,7 @@ export default function App() {
   });
 
   const handleSendMessage = useStableCallback(async (text: string, files?: FileAttachment[], options?: { conversationId?: string; fromQueue?: string; mode?: SendMode;
-      scoped?: { projectId: string; session: string; createdAt: number; expiresAt: number; stillAllowed?(): boolean; submitted(turnId: string): void } }) => {
+      scoped?: { projectId: string | null; session: string; createdAt: number; expiresAt: number; stillAllowed?(): boolean; submitted(turnId: string): void } }) => {
     if (recoveringExecutionRef.current) throw new Error("실행 엔진 복구 중입니다. 잠시 후 다시 시도하세요.");
     const targetId = options?.conversationId ?? activeConversationIdRef.current;
     if (targetId && dotMovesInFlight.current.has(targetId)) throw Error("Conversation folder is changing");
@@ -3562,7 +3564,7 @@ export default function App() {
   const buildFolderContext = useStableCallback(
     async (
       convId?: string | null,
-      options?: { allowAttachments?: boolean; automated?: boolean; expectedFolderId?: string },
+      options?: { allowAttachments?: boolean; automated?: boolean; expectedFolderId?: string | null },
     ): Promise<ResolvedFolderContext> => {
       const id = (convId || "").trim();
       if (!id || !dbReadyRef.current) {
@@ -6075,6 +6077,73 @@ export default function App() {
         if (!scope.enabled || scope.session !== r.session || scope.conversationId !== "*" ||
             Date.now() >= expiresAt || !dotOperationAllowed(key)) throw Error("Project connection revoked or expired");
       };
+      if (["root_list", "root_status", "root_send", "root_stop", "root_rename", "root_move"].includes(r.action)) {
+        const rootAllowed = () => dotOperationAllowed(DOT_ROOT_PERMISSION);
+        if (projectId !== "" || (r.action === "root_list" ? id !== "" :
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)))
+          throw Error("Exact folderless conversation required");
+        await checkPermission(DOT_ROOT_PERMISSION);
+        if (r.action === "root_list") {
+          const page = r.page ?? 0;
+          if (!Number.isSafeInteger(page) || page < 0 || page > 1000) throw Error("Invalid page");
+          return {state:"listed",...(await listDotRootConversations(page))};
+        }
+        const checkRoot = async () => {
+          if ((await getConversationFolderState(id))?.folderId !== null || Date.now() >= expiresAt ||
+              !rootAllowed() || dotMovesInFlight.current.has(id))
+            throw Error("Conversation no longer belongs to root, or command expired");
+        };
+        await checkRoot();
+        const control = conversationTurnGateRef.current;
+        if (r.action === "root_status") {
+          const run = control.isActive(id) ? control.runs.get(id) : undefined;
+          return {state:run?.state ?? "idle",projectId:null,conversationId:id,turnId:run?.turnId ?? null,
+            paused:control.allPaused || control.paused.has(id),queued:control.queues.get(id)?.length ?? 0};
+        }
+        if (r.action === "root_rename") {
+          if (!r.expectedName?.trim() || !r.newName || r.newName.trim() !== r.newName ||
+              !dotLabelWritesAllowed()) throw Error("Root label edits are disabled or input is invalid");
+          await checkPermission(DOT_ROOT_PERMISSION);
+          if (!dotLabelWritesAllowed()) throw Error("Root label edits were disabled");
+          await renameDotRootConversation(id,r.expectedName,r.newName);
+          setConversations(prev => prev.map(c => c.id === id && (c.folderId ?? null) === null ? {...c,title:r.newName!} : c));
+          return {state:"renamed",projectId:null,conversationId:id,name:r.newName};
+        }
+        if (r.action === "root_move") {
+          const dest = r.destination;
+          if (!dest || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(dest)) throw Error("Exact destination folder required");
+          await checkPermission(DOT_STRUCTURE_PERMISSION);
+          await checkPermission(DOT_ROOT_PERMISSION);
+          await checkRoot();
+          if (!dotOperationAllowed(DOT_STRUCTURE_PERMISSION) || control.isActive(id) || control.queues.has(id))
+            throw Error("Move not allowed while the conversation is active or queued");
+          dotMovesInFlight.current.add(id);
+          try {
+            await moveDotOrganizationTarget("conversation",id,"",dest);
+            const moved = (await getAllConversations()).find(c => c.id === id);
+            if (!moved) throw Error("Moved row could not be reread");
+            setConversations(prev => prev.map(c => c.id === id ? {...c,folderId:moved.folderId,
+              lastAttachedFolderId:moved.lastAttachedFolderId,position:moved.position} : c));
+          } finally { dotMovesInFlight.current.delete(id); }
+          return {state:"moved",id,destination:dest};
+        }
+        if (r.action === "root_stop") {
+          if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(r.expectedTurnId ?? ""))
+            throw Error("Exact running turn required");
+          await checkPermission(DOT_ROOT_PERMISSION);
+          await checkRoot();
+          await requestConversationStop(id,r.expectedTurnId);
+          return {state:"stopped",turnId:r.expectedTurnId};
+        }
+        if (r.action !== "root_send" || r.mode !== "queue" || !r.text?.trim()) throw Error("Invalid root start");
+        let turnId: string | undefined;
+        await handleSendMessage(r.text,[],{conversationId:id,mode:"queue",scoped:{
+          projectId:null,session:r.session,createdAt:r.createdAt,expiresAt,stillAllowed:rootAllowed,
+          submitted:turn => {turnId=turn;},
+        }});
+        if (!turnId) throw Error("No engine submission confirmed; do not retry automatically");
+        return {state:"submitted",turnId};
+      }
       if (r.action === "create_folder" || r.action === "create_conversation") {
         const name = r.newName;
         const folder = r.action === "create_folder";

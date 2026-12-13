@@ -132,3 +132,18 @@ single durable statement; each still has its own at-most-once claim and
 deadline. `schedule_cancel_series --schedule-id <series-id>` cancels only
 pending occurrences in the exact requested project and conversation. It
 does not interrupt a claimed/running job or touch another series.
+
+### Folderless conversations
+
+In O2, pair using the all-project mode, then explicitly enable `DOT 폴더 밖 대화 조회·제어 허용` in the DOT panel. This setting starts off and is cleared when disconnecting. Existing folder-scoped requests are unchanged. Use the same bridge spool root and session from `connection`.
+
+| CLI command | Arguments besides `--root`, `--session` and `--id` |
+| --- | --- |
+| `root_list` | Optional `--page`; returns titles and IDs only (no transcript). |
+| `root_status` | `--conversation <uuid>` |
+| `root_send` | `--conversation <uuid> --mode queue --text-file <path>` |
+| `root_stop` | `--conversation <uuid> --turn <exact active turn uuid>` |
+| `root_rename` | `--conversation <uuid> --expected-name <current title> --new-name <new title>`; requires label-edit permission. |
+| `root_move` | `--conversation <uuid> --destination <folder uuid>`; requires structure-edit permission, and no active or queued turns. |
+
+Omit `--project` for these six commands. A conversation moved into a folder must be addressed using that exact folder ID and the ordinary project commands thereafter. The root opt-in is not a grant for scheduled jobs or arbitrary shell execution.

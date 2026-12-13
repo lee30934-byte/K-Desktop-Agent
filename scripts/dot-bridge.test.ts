@@ -316,3 +316,47 @@ test('scoped start and stop receipts use only the requested conversation and exa
  assert.deepEqual(started,[['fixture only',conversationId,projectId]]);
  assert.deepEqual(stopped,[[conversationId,turnId]]);
 });
+
+test('root adapter requires all-project pairing and exact typed root scope', async()=>{
+ const {root,c,dir}=await fixture();
+ const input={action:'root_status',session:c.session,conversationId:randomUUID(),id:randomUUID()};
+ await assert.rejects(request(root,input),/all-project/);
+ await fs.writeFile(path.join(root,'connection.json'),JSON.stringify({...c,conversationId:'*',heartbeatMs:Date.now()}));
+ await assert.rejects(request(root,{...input,projectId:randomUUID()}));
+ await assert.rejects(request(root,{...input,conversationId:'bad'}));
+ await assert.rejects(request(root,{...input,action:'root_send',mode:'steer',text:'fixture only'}));
+ await assert.rejects(request(root,{...input,action:'root_stop'}));
+ await assert.rejects(request(root,{...input,action:'root_move',destination:''}));
+ await request(root,input,{timeoutMs:1});
+ const body=JSON.parse(await fs.readFile(path.join(dir,`${input.id}.request.json`),'utf8'));
+ assert.equal(body.action,'root_status'); assert.equal(body.projectId,'');
+ assert.equal(body.conversationId,input.conversationId); assert.equal('text' in body,false);
+});
+test('real root handler distinguishes SQL NULL, missing rows, and a moved conversation',async()=>{
+ const folderId=randomUUID(), conversationId=randomUUID(), turnId=randomUUID(), session=randomUUID();
+ let grant=false, row:undefined|{folderId:string|null}={folderId:null};
+ const started:unknown[][]=[], stopped:unknown[][]=[];
+ const h=await appHandlers({
+  DOT_ROOT_PERMISSION:'rootGrant',
+  dotOperationAllowed:(key:string)=>key==='rootGrant' && grant,
+  dotMovesInFlight:{current:new Set()},
+  getConversationFolderState:async(id:string)=>{assert.equal(id,conversationId); return row;},
+  conversationTurnGateRef:{current:{allPaused:false,isActive:()=>false,runs:new Map(),paused:new Set(),queues:new Map()}},
+  invoke:async()=>({enabled:true,session,conversationId:'*'}),
+  requestConversationStop:async(...args:unknown[])=>{stopped.push(args);},
+  handleSendMessage:async(text:string,_:unknown,opts:any)=>{started.push([text,opts.conversationId,opts.scoped.projectId]);opts.scoped.submitted(turnId);},
+ });
+ const scope={projectId:'',conversationId,session};
+ await assert.rejects(h.scoped(req('root_status',scope)),/not enabled/);
+ grant=true;
+ assert.deepEqual(await h.scoped(req('root_status',scope)),{state:'idle',projectId:null,conversationId,turnId:null,paused:false,queued:0});
+ await assert.rejects(h.scoped(req('root_send',{...scope,mode:'steer'})),/Invalid root start/);
+ assert.deepEqual(await h.scoped(req('root_send',{...scope,mode:'queue',text:'fixture only'})),{state:'submitted',turnId});
+ assert.deepEqual(await h.scoped(req('root_stop',{...scope,expectedTurnId:turnId})),{state:'stopped',turnId});
+ row=undefined;
+ await assert.rejects(h.scoped(req('root_status',scope)),/no longer belongs/);
+ row={folderId};
+ await assert.rejects(h.scoped(req('root_send',{...scope,mode:'queue'})),/no longer belongs/);
+ assert.deepEqual(started,[['fixture only',conversationId,null]]);
+ assert.deepEqual(stopped,[[conversationId,turnId]]);
+});

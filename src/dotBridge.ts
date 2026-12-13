@@ -5,6 +5,7 @@ export function dotLabelWritesAllowed(): boolean {
   catch { return false; }
 }
 
+export const DOT_ROOT_PERMISSION = "kda_dot_root_scope_v1";
 export const DOT_STRUCTURE_PERMISSION = "kda_dot_structure_v1";
 export const DOT_QUEUE_PERMISSION = "kda_dot_queue_v1";
 export function dotOperationAllowed(key: string): boolean {
@@ -14,7 +15,7 @@ export function dotOperationAllowed(key: string): boolean {
 
 export interface DotRequest {
   id: string; session: string; conversationId: string;
-  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder" | "list_projects" | "list_conversations" | "set_pin" | "create_folder" | "create_conversation" | "move_folder" | "move_conversation" | "queue_list" | "queue_pause" | "queue_resume" | "queue_cancel" | "schedule_list" | "schedule_once" | "schedule_cancel" | "schedule_repeat" | "schedule_cancel_series"; createdAt: number;
+  action: "status" | "send" | "stop" | "rename_conversation" | "rename_folder" | "list_projects" | "list_conversations" | "set_pin" | "create_folder" | "create_conversation" | "move_folder" | "move_conversation" | "queue_list" | "queue_pause" | "queue_resume" | "queue_cancel" | "schedule_list" | "schedule_once" | "schedule_cancel" | "schedule_repeat" | "schedule_cancel_series" | "root_list" | "root_status" | "root_send" | "root_stop" | "root_rename" | "root_move"; createdAt: number;
   text?: string; mode?: "steer" | "queue";
   dueAt?: number; scheduleId?: string; cadence?: "daily" | "weekly"; occurrenceCount?: number;
   expectedParent?: string; destination?: string; expectedQueueId?: string;
