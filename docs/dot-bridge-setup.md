@@ -102,3 +102,20 @@ pairing or enabling label edits does not enable these writes.
 * O2's existing time scheduler uses a separate general conversation. Queue
   control is not control over that scheduler; do not route project work there
   or describe it as a project-scoped timed job.
+
+### Project-bound one-time scheduling
+
+The project schedule is separate from the legacy personal scheduler, which
+uses a general schedule conversation. Enable the separate timed-jobs option in
+O2. `schedule_once` requires the exact project and conversation, current session,
+stable request UUID, user instruction and `--due-at` UTC Unix milliseconds.
+`schedule_list` returns only receipt fields; `schedule_cancel --schedule-id`
+only cancels the exact pending job in the supplied scope.
+
+O2 must be running. It does not override a stop, active job, pending approval,
+or queue. After a 10-minute grace period a job is recorded as missed, not sent
+late. Before attempting dispatch O2 claims the row atomically; ambiguous claims
+are never replayed after a crash. Turning off timed jobs invalidates that grant,
+and enabling again does not revive old jobs. A submitted turn ID is not a
+completion receipt. This bridge does not configure recurring schedules or
+change the legacy scheduler.

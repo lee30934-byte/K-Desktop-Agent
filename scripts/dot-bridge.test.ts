@@ -263,3 +263,20 @@ test('actual queue handler rejects stale folder and queue ID; status omits conte
   assert.deepEqual(await h.scoped(cancel),{state:'queue_item_cancelled',id:second});
   assert.deepEqual(queues.get(conversationId)!.map(q=>q.id),[first]);assert.equal(saves,1);
 });
+
+test('timed jobs require a future UTC instant, exact scope, and a stable authorization receipt', async()=>{
+ const {root,c,dir}=await fixture();
+ await fs.writeFile(path.join(root,'connection.json'), JSON.stringify({...c,conversationId:'*',heartbeatMs:Date.now()}));
+ const input={action:'schedule_once',projectId:randomUUID(),conversationId:c.conversationId,id:randomUUID(),session:c.session,text:'Run one approved job',dueAt:Date.now()+60000};
+ await assert.rejects(request(root,{...input,dueAt:Date.now()-1}),/invalid timed job/i);
+ await assert.rejects(request(root,{...input,session:randomUUID()}),/session/);
+ await assert.rejects(request(root,{...input,action:'schedule_cancel'}),/exact schedule ID/i);
+ await request(root,input,{timeoutMs:1});
+ const s=JSON.parse(await fs.readFile(path.join(dir,`${input.id}.request.json`),'utf8'));
+ assert.equal(s.dueAt,input.dueAt); assert.equal(s.projectId,input.projectId); assert.equal(s.text,input.text);
+ await assert.rejects(request(root,{...input,text:'Different task'}),/another command/);
+ const listId=randomUUID();
+ await request(root,{action:'schedule_list',id:listId,projectId:input.projectId,conversationId:c.conversationId},{timeoutMs:1});
+ const l=JSON.parse(await fs.readFile(path.join(dir,`${listId}.request.json`),'utf8'));
+ assert.equal(l.page,0); assert.equal('text' in l,false);
+});

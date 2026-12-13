@@ -1,3 +1,10 @@
+## [0.7.97] - 2026-12-13
+
+- Add explicit screen-free O2 project and conversation inventory, labels, pins, creation and moves.
+- Add conversation-scoped queue inspection, pause, resume and selected cancellation.
+- Add one-time project-bound jobs with UTC times, durable non-replaying claims and separate local opt-in.
+- Preserve existing permissions, task state, Telegram, user-data paths and signed updating. Desktop UI control remains separate.
+
 ## [0.7.96] - 2026-12-13
 
 ### Added

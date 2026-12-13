@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { DOT_SCHEDULE_GRANT, dotScheduleGrant } from "../dotSchedule";
 import { DOT_STRUCTURE_PERMISSION, DOT_QUEUE_PERMISSION, dotOperationAllowed, DOT_LABEL_PERMISSION, dotLabelWritesAllowed, DotDispatcher, type DotHandlers, type DotRequest } from "../dotBridge";
 
 interface Info { enabled: boolean; session: string | null; conversationId: string | null; root: string; adapterPath: string | null }
@@ -10,6 +11,14 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
   const [last, setLast] = useState("");
   const [labelWrites, setLabelWrites] = useState(dotLabelWritesAllowed);
   const [structureWrites, setStructureWrites] = useState(() => dotOperationAllowed(DOT_STRUCTURE_PERMISSION));
+  const [timedJobs, setTimedJobs] = useState(() => !!dotScheduleGrant());
+  function setTimedJobPermission(enabled: boolean) {
+    try {
+      if (enabled && !dotScheduleGrant()) localStorage.setItem(DOT_SCHEDULE_GRANT, crypto.randomUUID());
+      if (!enabled) localStorage.removeItem(DOT_SCHEDULE_GRANT);
+      setTimedJobs(!!dotScheduleGrant());
+    } catch (e) { setError(String(e)); }
+  }
   const [queueWrites, setQueueWrites] = useState(() => dotOperationAllowed(DOT_QUEUE_PERMISSION));
   function setOperationPermission(key: string, enabled: boolean) {
     try {
@@ -78,6 +87,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
         setLabelPermission(false);
         setOperationPermission(DOT_STRUCTURE_PERMISSION, false);
         setOperationPermission(DOT_QUEUE_PERMISSION, false);
+        setTimedJobPermission(false);
       }
       setInfo(await invoke<Info>("dot_bridge_pair", { conversationId: id, allProjects }));
     }
@@ -97,6 +107,7 @@ export default function DotBridgePanel({ conversationId, handlers }: { conversat
     {info?.enabled && info.conversationId === "*" && <div>
       <label><input type="checkbox" checked={structureWrites} onChange={e => setOperationPermission(DOT_STRUCTURE_PERMISSION, e.target.checked)} /> DOT 생성·이동 허용</label>
       <label><input type="checkbox" checked={queueWrites} onChange={e => setOperationPermission(DOT_QUEUE_PERMISSION, e.target.checked)} /> DOT 대기열 제어 허용</label>
+      <label><input type="checkbox" checked={timedJobs} onChange={e => setTimedJobPermission(e.target.checked)} /> DOT 시간 지정 예약 허용</label>
     </div>}
     {info?.enabled && info.conversationId !== "*" && <><p>DOT의 연결 PC 작업에 아래 상태 조회 명령을 전달하세요.</p>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{`node "${info.adapterPath}" status --root "${info.root}"`}</pre>

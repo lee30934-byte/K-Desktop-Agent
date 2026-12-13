@@ -1,3 +1,5 @@
+import { claimDotTimedJob, createDotTimedJob, cancelDotTimedJob, dotScheduleGrant, dotTimedJobsDue,
+  finishDotTimedJob, listDotTimedJobs, validDotDueTime } from "./dotSchedule";
 import { DOT_QUEUE_PERMISSION, DOT_STRUCTURE_PERMISSION, dotOperationAllowed, dotLabelWritesAllowed } from "./dotBridge";
 import { Fragment } from "react";
 import { Notice, NoticeStack, Button, SlideOver } from "./ui";
@@ -3072,7 +3074,7 @@ export default function App() {
   });
 
   const handleSendMessage = useStableCallback(async (text: string, files?: FileAttachment[], options?: { conversationId?: string; fromQueue?: string; mode?: SendMode;
-      scoped?: { projectId: string; session: string; createdAt: number; expiresAt: number; submitted(turnId: string): void } }) => {
+      scoped?: { projectId: string; session: string; createdAt: number; expiresAt: number; stillAllowed?(): boolean; submitted(turnId: string): void } }) => {
     if (recoveringExecutionRef.current) throw new Error("실행 엔진 복구 중입니다. 잠시 후 다시 시도하세요.");
     const targetId = options?.conversationId ?? activeConversationIdRef.current;
     if (targetId && dotMovesInFlight.current.has(targetId)) throw Error("Conversation folder is changing");
@@ -3082,7 +3084,7 @@ export default function App() {
       const scope = await invoke<{ enabled: boolean; session: string; conversationId: string }>("dot_bridge_info");
       const c = await getConversationFolderState(id);
       if (!scope.enabled || scope.session !== scoped.session || scope.conversationId !== "*"
-        || c?.folderId !== scoped.projectId || Date.now() >= scoped.expiresAt
+        || c?.folderId !== scoped.projectId || Date.now() >= scoped.expiresAt || scoped.stillAllowed?.() === false
         || scoped.createdAt <= Math.max(dotGlobalStopAtRef.current, dotStoppedAtRef.current.get(id) ?? 0)) {
         throw Error("project binding changed, expired, or was superseded by a stop");
       }
@@ -6015,6 +6017,47 @@ export default function App() {
   const paletteHardStop = useStableCallback(() => { void handleHardStop(); });
   const paletteSelectConversation = useStableCallback((id: string) => { void handleSelectConversation(id); });
 
+  const tickDotTimedJobs = useStableCallback(async () => {
+    if (!workspaceReadyRef.current || recoveringExecutionRef.current) return;
+    const grant = dotScheduleGrant();
+    if (!grant) return;
+    const scope = await invoke<{ enabled: boolean; session: string; conversationId: string }>("dot_bridge_info");
+    if (!scope.enabled || scope.conversationId !== "*" || dotScheduleGrant() !== grant) return;
+    const now = Date.now();
+    const rows = await dotTimedJobsDue(grant, now);
+    const control = conversationTurnGateRef.current;
+    for (const row of rows) {
+      const id = row.conversationId;
+      const allow = () => dotScheduleGrant() === grant && !recoveringExecutionRef.current &&
+        !control.allPaused && !control.paused.has(id) && !dotMovesInFlight.current.has(id) &&
+        askUserQuestionStateRef.current?.conversationId !== id &&
+        !codexElicitations.some(e => e.conversation_id === id && e.expiresAt > Date.now());
+      if (!allow() || !control.canAutoRun(id) || control.queues.has(id)) continue;
+      if (!await claimDotTimedJob(row, Date.now())) continue;
+      if (!allow() || !control.canAutoRun(id) || control.queues.has(id)) {
+        await finishDotTimedJob(row.id,"blocked"); break;
+      }
+      let submitted: string | undefined;
+      try {
+        await handleSendMessage(row.text, [], { conversationId:id, mode:"queue",
+          scoped:{ projectId:row.projectId, session:scope.session, createdAt:row.createdAt,
+            expiresAt:Date.now()+15_000, stillAllowed:allow, submitted:turn => {submitted=turn;} } });
+      } finally {
+        await finishDotTimedJob(row.id,submitted ? "submitted" : "unknown",submitted);
+      }
+      break;
+    }
+  });
+  useEffect(() => {
+    let busy = false;
+    const timer = window.setInterval(() => {
+      if (busy) return;
+      busy = true;
+      void tickDotTimedJobs().catch(() => { /* a claimed job is never replayed */ }).finally(() => { busy = false; });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [tickDotTimedJobs]);
+
   const assistantHandlers: VoiceHandlers = {
     scoped: async r => {
       const id = r.conversationId;
@@ -6051,6 +6094,24 @@ export default function App() {
         return { state: "created", id: r.id };
       }
       if (!projectId) throw Error("exact project required");
+      if (r.action === "schedule_list" || r.action === "schedule_once" || r.action === "schedule_cancel") {
+        if (!id || (r.action !== "schedule_cancel" && (await getConversationFolderState(id))?.folderId !== projectId) ||
+            Date.now() >= expiresAt) throw Error("Project binding changed or expired");
+        if (r.action === "schedule_list") return { state:"listed", ...(await listDotTimedJobs(projectId,id,r.page ?? 0)) };
+        const grant = dotScheduleGrant();
+        if (!grant) throw Error("Timed jobs are not enabled in O2");
+        const scope = await invoke<{ enabled:boolean; session:string; conversationId:string }>("dot_bridge_info");
+        if (!scope.enabled || scope.session !== r.session || scope.conversationId !== "*" ||
+            Date.now() >= expiresAt || dotScheduleGrant() !== grant) throw Error("Project connection revoked or expired");
+        if (r.action === "schedule_cancel") {
+          if (!r.scheduleId) throw Error("Exact schedule ID required");
+          await cancelDotTimedJob(r.scheduleId,projectId,id);
+          return { state:"schedule_cancelled", id:r.scheduleId };
+        }
+        if (r.dueAt === undefined || !validDotDueTime(r.dueAt) || !r.text?.trim()) throw Error("Invalid timed job");
+        await createDotTimedJob({id:r.id,projectId,conversationId:id,grant,dueAt:r.dueAt,text:r.text,createdAt:r.createdAt});
+        return {state:"scheduled",id:r.id,dueAt:r.dueAt};
+      }
       if (r.action === "move_folder" || r.action === "move_conversation") {
         const folder = r.action === "move_folder";
         const expected = folder ? r.expectedParent : projectId;

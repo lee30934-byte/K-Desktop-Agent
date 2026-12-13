@@ -142,6 +142,18 @@ fn validate(r: &Value, s: &Session, id: &str, time: u64) -> Result<(), String> {
             }
         },
         Some("queue_list") if multi => {},
+        Some("schedule_list") if multi => {
+            if !r["page"].as_u64().is_some_and(|page| page <= 1000) { return Err("invalid page".into()); }
+        },
+        Some("schedule_cancel") if multi => {
+            if !uuid_field("scheduleId") { return Err("exact schedule ID required".into()); }
+        },
+        Some("schedule_once") if multi => {
+            let due = r["dueAt"].as_u64().ok_or("missing UTC time")?;
+            if due < time + 1000 || due > time + 366 * 86_400_000 { return Err("invalid UTC time".into()); }
+            let text = r["text"].as_str().ok_or("missing scheduled instruction")?;
+            if text.trim().is_empty() || text.len() > 12_000 { return Err("invalid scheduled instruction".into()); }
+        },
         Some("queue_pause"|"queue_resume"|"queue_cancel") if multi => {
             if !uuid_field("expectedQueueId") && (r["action"] == "queue_cancel" || r["expectedQueueId"].as_str() != Some("")) {
                 return Err("exact queue item required".into());
