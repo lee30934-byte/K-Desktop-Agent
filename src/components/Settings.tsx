@@ -1,5 +1,7 @@
 import { clampEffortForModel, defaultLevelForModel, levelsForModel, normalizeStoredEffort, REASONING_LABELS } from "../reasoningEffort";
 import { isCatalogProvider, modelOptions, saveModelCatalog, useModelCatalogs, type CatalogProvider } from "../modelCatalog";
+import { cliUpdateMessage, recordCliUpdate, useCliVersionChecks, type CliUpdateResult } from "../cliUpdates";
+import CliUpdateCard from "./CliUpdateCard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import TelegramHubSettings from "./TelegramHubSettings";
 import MobileSettings from "./MobileSettings";
@@ -1270,6 +1272,8 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
   const modelCatalogs = useModelCatalogs();
   const [catalogRefreshing, setCatalogRefreshing] = useState(false);
   const [catalogErrors, setCatalogErrors] = useState<Partial<Record<CatalogProvider, string>>>({});
+  const [cliResults, setCliResults] = useState<Partial<Record<CatalogProvider, string>>>({});
+  const cliChecks = useCliVersionChecks();
   const [autoStart, setAutoStart] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -3231,18 +3235,19 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
   if (!open) return null;
 
   const currentProvider = API_PROVIDERS.find(p => p.id === activeProvider);
-  const catalog = isCatalogProvider(activeProvider) ? modelCatalogs[activeProvider] : undefined;
-  const catalogError = isCatalogProvider(activeProvider) ? catalogErrors[activeProvider] : undefined;
 
   async function updateEnginesAndModels() {
     if (catalogRefreshing) return;
     setCatalogRefreshing(true);
     setCatalogErrors({});
+    setCliResults({});
     try {
       await Promise.all((["codex", "claude"] as const).map(async (provider) => {
         try {
-          const result = await invoke<{ version: string; models: unknown }>("update_cli_and_models", { provider });
+          const result = await invoke<CliUpdateResult & { models: unknown }>("update_cli_and_models", { provider });
+          recordCliUpdate(provider, result.version);
           saveModelCatalog(provider, result.models, result.version);
+          setCliResults((previous) => ({ ...previous, [provider]: cliUpdateMessage(provider, result) }));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           setCatalogErrors((previous) => ({ ...previous, [provider]: message }));
@@ -4656,6 +4661,17 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
                     </div>
                   )}
 
+                  {isCatalogProvider(currentProvider.id) && (
+                    <CliUpdateCard
+                      refreshing={catalogRefreshing}
+                      errors={catalogErrors}
+                      results={cliResults}
+                      catalogs={modelCatalogs}
+                      checks={cliChecks}
+                      onUpdate={() => void updateEnginesAndModels()}
+                    />
+                  )}
+
                   {/* 모델 드롭박스 */}
                   <div style={{ marginTop: "14px" }}>
                     <div
@@ -4664,32 +4680,6 @@ export default function Settings({ open, onClose, mcpConnected, activeConversati
                     >
                       {currentProvider.id === "codex" ? "수동 모델" : "모델 선택"}
                     </div>
-                    {isCatalogProvider(currentProvider.id) && (
-                      <div style={{ marginBottom: 8 }}>
-                        <button type="button" className="btn-sm" disabled={catalogRefreshing}
-                          onClick={() => void updateEnginesAndModels()}>
-                          {catalogRefreshing ? "CLI 및 모델 목록 업데이트 중…" : "CLI 및 모델 목록 업데이트"}
-                        </button>
-                        <div className="settings-row-desc" role="status">
-                          {catalogError
-                            ? `${catalogError} 기존 목록을 계속 표시합니다.`
-                            : catalog
-                              ? `${catalog.version ? `CLI ${catalog.version} · ` : ""}${catalog.models.length}개 모델 · ${new Date(catalog.checkedAt).toLocaleString("ko-KR")} 확인`
-                              : "Codex와 Claude Code를 업데이트하고 선택 가능한 모델을 불러옵니다."}
-                        </div>
-                        {(["codex", "claude"] as const).filter((provider) => provider !== currentProvider.id).map((provider) => {
-                          const other = modelCatalogs[provider];
-                          const error = catalogErrors[provider];
-                          if (!error && !other?.version) return null;
-                          return (
-                            <div className="settings-row-desc" role="status" key={provider}>
-                              {provider === "codex" ? "Codex" : "Claude Code"} · {error ?? `CLI ${other?.version} · ${other?.models.length}개 모델`}
-                            </div>
-                          );
-                        })}
-                        <div className="settings-row-desc">새 CLI는 다음 대화 요청부터 적용됩니다.</div>
-                      </div>
-                    )}
                     <select
                       className="api-key-input mono"
                       value={

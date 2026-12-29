@@ -73,7 +73,12 @@ pub fn claim(path: &Path, turn: &str, conversation: &str, now: i64, session: &st
     write(path, &m)
 }
 
+/// The running agent may rename or archive its own marker. A marker that is gone
+/// cannot fire again, so there is nothing to release. Unreadable files still fail.
+fn missing(path: &Path) -> bool { matches!(path.try_exists(), Ok(false)) }
+
 pub fn release(path: &Path, turn: &str, error: &str, now: i64) -> Result<Value, String> {
+    if missing(path) { return Ok(json!({"state":"gone","reason":"marker-missing"})); }
     let mut m = read(path)?;
     let mut d = m["_delivery"].clone();
     if d["turnId"].as_str() != Some(turn) { return Err("task-watch release owner mismatch".into()); }
@@ -93,6 +98,7 @@ pub fn release(path: &Path, turn: &str, error: &str, now: i64) -> Result<Value, 
 
 pub fn record_result(path: &Path, turn: &str, text: &str, now: i64) -> Result<(), String> {
     if text.trim().is_empty() { return Err("empty task-watch result".into()); }
+    if missing(path) { return Ok(()); }
     let mut m = read(path)?;
     if m["_delivery"]["turnId"].as_str() != Some(turn) { return Err("result owner mismatch".into()); }
     if m["_delivery"]["state"] != "claimed" && m["_delivery"]["state"] != "result_ready" { return Err("result after terminal failure".into()); }

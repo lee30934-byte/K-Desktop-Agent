@@ -268,9 +268,18 @@ async fn query_catalog(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct UpdatedCatalog {
     version: String,
+    previous_version: Option<String>,
+    updated: bool,
     models: Vec<ModelEntry>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct CliVersionCheck {
+    current: Option<String>,
+    latest: String,
 }
 
 fn npm_runtime() -> Option<(PathBuf, PathBuf)> {
@@ -305,27 +314,19 @@ async fn run_command(mut command: Command, seconds: u64, step: &str) -> Result<S
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-async fn update_catalog_at(
-    provider: &str,
-    root: &Path,
-    fallback: &Path,
-) -> Result<UpdatedCatalog, String> {
-    let package = package(provider).ok_or("지원하지 않는 CLI입니다.")?;
+fn npm_command(dir: &Path) -> Result<Command, String> {
     let (node, npm) = npm_runtime().ok_or("Node.js와 npm을 설치한 뒤 다시 시도하세요.")?;
-    let dir = root.join(provider);
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|_| "CLI 설치 폴더를 만들 수 없습니다.")?;
-    let npm_command = || {
-        let mut cmd = Command::new(&node);
-        cmd.arg(&npm)
-            .current_dir(&dir)
-            .env("npm_config_registry", REGISTRY)
-            .env("npm_config_@openai:registry", REGISTRY)
-            .env("npm_config_@anthropic-ai:registry", REGISTRY);
-        cmd
-    };
-    let mut lookup = npm_command();
+    let mut cmd = Command::new(node);
+    cmd.arg(npm)
+        .current_dir(dir)
+        .env("npm_config_registry", REGISTRY)
+        .env("npm_config_@openai:registry", REGISTRY)
+        .env("npm_config_@anthropic-ai:registry", REGISTRY);
+    Ok(cmd)
+}
+
+async fn latest_version(package: &str, dir: &Path) -> Result<(String, [u32; 3]), String> {
+    let mut lookup = npm_command(dir)?;
     lookup.args([
         "view",
         &format!("{package}@latest"),
@@ -337,20 +338,59 @@ async fn update_catalog_at(
     let latest: String =
         serde_json::from_str(&run_command(lookup, 30, "최신 CLI 버전 확인").await?)
             .map_err(|_| "npm에서 버전을 확인할 수 없습니다.")?;
-    let target = version_key(&latest).ok_or("지원하지 않는 CLI 버전 형식입니다.")?;
+    let key = version_key(&latest).ok_or("지원하지 않는 CLI 버전 형식입니다.")?;
+    Ok((latest, key))
+}
+
+async fn current_version(cli: &Path) -> Option<(String, [u32; 3])> {
+    let mut command = Command::new(cli);
+    command.arg("--version");
+    reported_version(&run_command(command, 8, "현재 CLI 확인").await.ok()?)
+}
+
+/// Read-only: looks up versions, never downloads or switches a CLI.
+async fn check_cli_at(
+    provider: &str,
+    root: &Path,
+    fallback: &Path,
+) -> Result<CliVersionCheck, String> {
+    let package = package(provider).ok_or("지원하지 않는 CLI입니다.")?;
+    // Avoid creating the install folder just to look. npm only needs an existing directory.
+    let (latest, _) = latest_version(package, &std::env::temp_dir()).await?;
+    let cli = active_cli(root, provider)
+        .map(|(_, path)| path)
+        .unwrap_or_else(|| fallback.to_path_buf());
+    let current = current_version(&cli).await.map(|(version, _)| version);
+    Ok(CliVersionCheck { current, latest })
+}
+
+async fn update_catalog_at(
+    provider: &str,
+    root: &Path,
+    fallback: &Path,
+) -> Result<UpdatedCatalog, String> {
+    let package = package(provider).ok_or("지원하지 않는 CLI입니다.")?;
+    let dir = root.join(provider);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|_| "CLI 설치 폴더를 만들 수 없습니다.")?;
+    let (latest, target) = latest_version(package, &dir).await?;
 
     let current = active_cli(root, provider)
         .map(|(_, path)| path)
         .unwrap_or_else(|| fallback.to_path_buf());
-    let mut version_cmd = Command::new(&current);
-    version_cmd.arg("--version");
-    if let Ok(out) = run_command(version_cmd, 8, "현재 CLI 확인").await {
-        if let Some((version, current_key)) = reported_version(&out) {
-            if current_key >= target {
-                let models = query_catalog(provider, &current, &dir).await?;
-                return Ok(UpdatedCatalog { version, models });
-            }
+    let mut previous_version = None;
+    if let Some((version, current_key)) = current_version(&current).await {
+        if current_key >= target {
+            let models = query_catalog(provider, &current, &dir).await?;
+            return Ok(UpdatedCatalog {
+                previous_version: Some(version.clone()),
+                version,
+                updated: false,
+                models,
+            });
         }
+        previous_version = Some(version);
     }
 
     // A unique slot isolates npm from every CLI binary currently in use.
@@ -359,7 +399,7 @@ async fn update_catalog_at(
     tokio::fs::create_dir(&stage)
         .await
         .map_err(|_| "CLI 설치 폴더를 만들 수 없습니다.")?;
-    let mut install = npm_command();
+    let mut install = npm_command(&dir)?;
     install.args(["install", "--prefix"]).arg(&stage).args([
         "--registry",
         REGISTRY,
@@ -392,6 +432,8 @@ async fn update_catalog_at(
         .map_err(|_| "CLI를 전환할 수 없습니다. 기존 버전을 유지합니다.")?;
     Ok(UpdatedCatalog {
         version: latest,
+        previous_version,
+        updated: true,
         models,
     })
 }
@@ -400,6 +442,13 @@ fn reported_version(output: &str) -> Option<(String, [u32; 3])> {
     output
         .split_whitespace()
         .find_map(|token| version_key(token).map(|key| (token.to_owned(), key)))
+}
+
+#[tauri::command]
+pub(crate) async fn check_cli_update(provider: String) -> Result<CliVersionCheck, String> {
+    package(&provider).ok_or("지원하지 않는 CLI입니다.")?;
+    let root = cli_root().ok_or("사용자 폴더를 찾을 수 없습니다.")?;
+    check_cli_at(&provider, &root, &executable(&provider)).await
 }
 
 #[tauri::command]
@@ -466,6 +515,19 @@ mod tests {
         assert_eq!(models[0].label, "Opus 5.5");
     }
 
+    #[test]
+    fn update_result_reaches_the_frontend_in_camel_case() {
+        let value = serde_json::to_value(super::UpdatedCatalog {
+            version: "2.0.1".into(),
+            previous_version: Some("2.0.0".into()),
+            updated: true,
+            models: vec![],
+        })
+        .unwrap();
+        assert_eq!(value["previousVersion"], "2.0.0");
+        assert_eq!(value["updated"], true);
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     #[ignore = "requires npm registry access and a signed-in CLI; writes only to an isolated root"]
@@ -491,6 +553,13 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(first.version, again.version);
+            assert!(first.updated && first.previous_version.is_none());
+            assert!(!again.updated);
+            let check = super::check_cli_at(provider, &root, &missing_cli)
+                .await
+                .unwrap();
+            assert_eq!(check.current.as_deref(), Some(first.version.as_str()));
+            assert_eq!(check.latest, first.version);
             assert_eq!(
                 super::active_cli(&root, provider).unwrap().0.slot,
                 active.slot

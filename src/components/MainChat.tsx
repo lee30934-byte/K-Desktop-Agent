@@ -18,6 +18,7 @@ import Composer from "./Composer";
 import ApprovalToggle from "./ApprovalToggle";
 import SafetyChip from "./SafetyChip";
 import { useApprovalMode } from "../utils/useApprovalMode";
+import { toolProgressLabel } from "../utils/toolProgress";
 import { PINNABLE_PROVIDERS, providerLabel } from "../providerResolve";
 import { Chip } from "../ui";
 import { Icon, type IconName } from "../ui/icons";
@@ -60,6 +61,7 @@ interface MainChatProps {
   notices?: ReactNode;
   conversationId: string;
   isStopping?: boolean;
+  canRetryStop?: boolean;
   queuedCount?: number;
   queuePaused?: boolean;
   onResumeQueue?: () => void;
@@ -86,45 +88,6 @@ interface MainChatProps {
   onLoadAllForCopy?: () => Promise<ChatMessage[]>;
 }
 
-// 빌트인 도구 → 한국어 라벨 매핑. MCP 도구는 정규식으로 자동 변환 (mcp__server__tool → tool).
-const TOOL_LABELS: Record<string, string> = {
-  Read: "파일 읽기",
-  Write: "파일 쓰기",
-  Edit: "파일 편집",
-  MultiEdit: "파일 편집",
-  NotebookEdit: "노트북 편집",
-  Bash: "명령어 실행",
-  Glob: "파일 검색",
-  Grep: "내용 검색",
-  WebFetch: "웹 가져오기",
-  WebSearch: "웹 검색",
-  Task: "에이전트 작업",
-  TaskOutput: "작업 결과 조회",
-  TaskStop: "작업 중단",
-  TodoWrite: "할일 정리",
-  ToolSearch: "도구 검색",
-  PowerShell: "PowerShell 실행",
-  ExitPlanMode: "계획 모드 종료",
-  EnterPlanMode: "계획 모드 진입",
-  ScheduleWakeup: "예약 호출",
-  CronCreate: "Cron 등록",
-  CronDelete: "Cron 삭제",
-  CronList: "Cron 목록",
-  AskUserQuestion: "사용자 질문",
-  PushNotification: "알림 전송",
-};
-
-function formatToolName(name: string): string {
-  if (TOOL_LABELS[name]) return TOOL_LABELS[name];
-  // MCP 도구 — mcp__k-personal__cc_screenshot → "screenshot"
-  if (name.startsWith("mcp__")) {
-    const parts = name.split("__");
-    const tool = parts[parts.length - 1] ?? name;
-    return tool.replace(/^cc_/, "").replace(/_/g, " ");
-  }
-  return name;
-}
-
 function MainChat({
   activityPanel,
   title,
@@ -149,6 +112,7 @@ function MainChat({
   notices,
   conversationId,
   isStopping,
+  canRetryStop,
   queuedCount,
   queuePaused,
   onResumeQueue,
@@ -516,6 +480,7 @@ function MainChat({
           key={conversationId}
           conversationId={conversationId}
           isStopping={isStopping}
+          canRetryStop={canRetryStop}
           queuedCount={queuedCount}
           queuePaused={queuePaused}
           onResumeQueue={onResumeQueue}
@@ -848,13 +813,13 @@ function ProgressIndicator({
     return (
       <div className="progress-indicator progress-indicator--o2" role="status" aria-live="polite">
         <span className="progress-dots" aria-hidden="true"><i /><i /><i /></span>
-        <span className="progress-label">{currentTool ? `${formatToolName(currentTool.toolName)} 실행 중` : "답변 작성 중"}</span>
+        <span className="progress-label">{currentTool ? toolProgressLabel(currentTool.toolName) : "답변 작성 중"}</span>
       </div>
     );
   }
 
   const label = currentTool
-    ? `${formatToolName(currentTool.toolName)} 실행 중...`
+    ? `${toolProgressLabel(currentTool.toolName)}...`
     : "응답 생성 중...";
 
   return (

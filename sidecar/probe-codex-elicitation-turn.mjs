@@ -23,7 +23,8 @@ const preload = path.join(home, "preload.mjs");
 writeFileSync(preload, `import os from 'node:os';\nimport {syncBuiltinESMExports} from 'node:module';\nos.homedir = () => ${JSON.stringify(home)};\nos.tmpdir = () => ${JSON.stringify(path.join(home, "tmp"))};\nsyncBuiltinESMExports();\n`);
 const proc = spawn(process.execPath, ["--import", pathToFileURL(preload).href, entry], {
   cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, KDA_HEADLESS: "1", APPDATA: path.join(home, "appdata"),
+  // USERPROFILE too: managedCli() would otherwise pick the real signed-in CLI over the mock.
+  env: { ...process.env, USERPROFILE: home, HOME: home, KDA_HEADLESS: "1", APPDATA: path.join(home, "appdata"),
     K_PERSONAL_MCP_PATH: path.join(home, "no-mcp"), KDA_MEMORY_DIR: path.join(home, ".kda", "memory"),
     CODEX_CLI: path.join(here, "test-fixtures", "mock-elicitation-server.cmd"), KDA_ELICITATION_ONLY: "1" },
 });

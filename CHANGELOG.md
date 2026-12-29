@@ -1,3 +1,17 @@
+## [0.7.100] - 2026-12-29
+
+### Added
+- Check once a day whether a newer Codex or Claude Code CLI exists and show "새 버전 있음 (현재 → 최신)" next to the update button. Installing still happens only when the button is pressed. A failed check keeps the previous information and never claims to be up to date.
+- After pressing the update button, say plainly whether each CLI was updated (from → to) or was already the latest version.
+
+### Changed
+- The CLI and model update control in Settings is a clearly styled button in its own card, with visible updating and new-version states.
+
+### Fixed
+- Sending extra instructions to a task started by a watch could lock the conversation when the task had already renamed its own watch file. Stopping now always finishes once the engine has ended, and the extra instructions are delivered.
+- If saving the conversation really fails while stopping, the message shows the actual reason, the instructions stay queued and "지금 반영" retries. Engine recovery no longer discards queued instructions.
+- Progress text no longer reads "명령어 실행 실행 중". Each tool has its own Korean wording, and unknown tools show "작업 중" instead of an English name.
+
 ## [0.7.99] - 2026-12-13
 
 - Add separately authorized screen-free control for conversations outside project folders.

@@ -5802,3 +5802,35 @@ button.main-folder:hover { color: var(--text-primary); }
   :root[data-layout="o2"] .main-header .main-title { max-width: 32vw; }
   :root[data-layout="o2"] .main-header-right { gap: var(--space-1); }
 }
+
+/* CLI 업데이트 카드 (설정 > AI 모델 연동) */
+.cli-update {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+}
+.cli-update.has-update { border-color: var(--accent); }
+.cli-update__head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cli-update__head .settings-row-title { font-size: 0.95em; }
+.cli-update__badge {
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.cli-update__btn { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; }
+.cli-update__spin {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: cli-update-spin 0.9s linear infinite;
+}
+@keyframes cli-update-spin { to { transform: rotate(360deg); } }
+.cli-update__list { margin: 10px 0 6px; padding: 0; list-style: none; font-size: 12.5px; line-height: 1.7; }
+.cli-update__list .is-new { color: var(--accent); font-weight: 600; }
+.cli-update__list .is-error { color: var(--error); }

@@ -260,6 +260,9 @@ function runRegressionTests() {
 const NODE_TEST_SUITES = [
   { file: "scripts/voice-effects.test.ts", runner: "tsx" }, // bounded DSP, pitch and safe preference migration
   { file: "scripts/dot-bridge.test.ts", runner: "tsx" },
+  { file: "scripts/steer-stop.test.ts", runner: "tsx" }, // v0.7.100 stop always unlocks after the engine ended, steering is never dropped
+  { file: "scripts/tool-progress.test.ts", runner: "tsx" }, // v0.7.100 natural progress wording, no raw English tool names
+  { file: "scripts/cli-updates.test.ts", runner: "tsx" }, // v0.7.100 daily version notice, install only on click
   { file: "scripts/control-tool-results.test.ts", runner: "tsx" }, // actual control failures, screenshot payloads and App persistence
   { file: "scripts/desktop-stall.test.ts", runner: "tsx" },
   { file: "scripts/cc-mouse-drag-registration.test.ts", runner: "tsx" }, // v0.7.88 cc_mouse_drag gated like other input tools // screen-task stall states, both engine paths, bridge timeouts

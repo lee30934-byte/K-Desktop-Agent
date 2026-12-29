@@ -7,7 +7,7 @@ mod execution_recovery;
 mod kpersonal_upgrade;
 mod install_integrity;
 mod model_catalog;
-use model_catalog::{managed_executable, update_cli_and_models};
+use model_catalog::{check_cli_update, managed_executable, update_cli_and_models};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -1989,6 +1989,20 @@ mod task_watch_capacity_tests {
         task_watch_ack_marker(&path, "two").unwrap();
         task_watch_ack_marker(&path, "two").unwrap();
         assert!(task_watch_claim_marker(&path, "duplicate", "chat").is_err());
+    }
+    #[test]
+    fn task_watch_marker_renamed_by_its_own_turn_does_not_block_stop() {
+        let (path, _) = fixture();
+        task_watch_claim_marker(&path, "one", "chat").unwrap();
+        std::fs::rename(&path, path.with_extension("handled-in-running-turn")).unwrap();
+        let d = task_watch_release_marker(&path, "one", "사용자가 정지함").unwrap();
+        assert_eq!(d["state"], "gone");
+        task_watch_recovery::record_result(&path, "one", "final text", current_unix_ms()).unwrap();
+        task_watch_ack_marker(&path, "one").unwrap();
+        assert!(!path.exists(), "a missing marker is never recreated");
+        // A marker that exists but cannot be parsed is still an error.
+        std::fs::write(&path, "not json").unwrap();
+        assert!(task_watch_release_marker(&path, "one", "x").is_err());
     }
     #[test]
     fn task_watch_claim_rechecks_disappeared_completion() {
@@ -5895,6 +5909,7 @@ pub fn run_with_options(start_minimized: bool) {
             codex_login,
             codex_login_status,
             update_cli_and_models,
+            check_cli_update,
             codex_register_mcp,
             codex_fetch_usage,
             // Phase 135 — Gemini CLI 구독 OAuth 내장 로그인

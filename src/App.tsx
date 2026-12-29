@@ -48,6 +48,8 @@ import { saveWorkspace, restoreWorkspace, startupRecoveryCandidates, recoveryAtt
 import { loadConversationWorkspace, saveConversationWorkspace, getLongTask } from "./db";
 import { ConversationMessageWriter } from "./messagePersistence";
 import { dispatchAvailableWatches } from "./utils/taskWatchDispatch";
+import { toolProgressLabel } from "./utils/toolProgress";
+import { checkCliUpdatesIfDue } from "./cliUpdates";
 import { settleWatchFailure, watchBlockReason, watchBlockLabel, watchRecoveryPrompt, persistWatchResult, visibleWaitingWatches, waitingWatchKey, toWaitingWatch, type WaitingWatch, type ReadyWatch, type WatchDelivery } from "./utils/taskWatchRecovery";
 // Phase 107 (v0.6.56) — 폴더 프로젝트 지침 + 첨부 편집 다이얼로그
 import FolderInstructionsDialog from "./components/FolderInstructionsDialog";
@@ -980,6 +982,8 @@ export default function App() {
   const [controlVersion, setControlVersion] = useState(0);
   const stopWaitersRef = useRef(new Map<string, { resolve: () => void; reject: (e: Error) => void; timer: number }[]>());
   const steeringBusyRef = useRef(new Set<string>());
+  // 엔진은 끝났지만 화면 쪽 마무리가 남은 턴. 사이드카에는 더 이상 없으므로 정지 재요청 대신 마무리만 다시 한다.
+  const endedTurnsRef = useRef(new Map<string, string | null>());
   const stopGenerationRef = useRef(new Map<string, number>());
   const allStopGenerationRef = useRef(0);
   const dispatchedTurnIdsRef = useRef(new Set<string>());
@@ -1830,17 +1834,15 @@ export default function App() {
       }
       if (ev.type === "tool_use" || ev.type === "assistant_delta" || ev.type === "turn_heartbeat") {
         conversationTurnGateRef.current.touch(eventConversationId, eventTurnId,
-          ev.type === "tool_use" ? event.name + " 실행 중" : ev.type === "turn_heartbeat" ? "작업 진행 확인" : "응답 작성 중");
+          ev.type === "tool_use" ? toolProgressLabel(event.name) : ev.type === "turn_heartbeat" ? "작업 진행 확인" : "응답 작성 중");
         if (Date.now() - lastControlPaintRef.current > 1000) { lastControlPaintRef.current = Date.now(); setControlVersion((v) => v + 1); }
       }
     }
     if (["turn_stopped", "turn_stopping", "turn_started", "turn_waiting", "interrupt_warning", "interrupt_rejected"].includes(ev.type)) {
       if (!eventConversationId) return;
       if (ev.type === "turn_stopped") {
-        void finishStoppedTurn(eventConversationId, eventTurnId, event.agentId).catch((err) => {
-          logger.error("[Stop] 상태 보존 실패", err);
-          rejectStopWaiters(eventTurnId, new Error("정지 후 대화 저장에 실패했습니다. 추가 지시를 보류합니다."));
-        });
+        void finishStoppedTurn(eventConversationId, eventTurnId, event.agentId)
+          .catch((err) => holdStoppedTurn(eventConversationId, eventTurnId, err));
       } else if (ev.type === "turn_waiting") {
         conversationTurnGateRef.current.touch(eventConversationId, eventTurnId, event.detail);
         syncControl();
@@ -1877,7 +1879,8 @@ export default function App() {
     // A stopped run may finish naturally while cancellation is in transit.
     if ((ev.type === "done" || ev.type === "error") && eventConversationId &&
         conversationTurnGateRef.current.runs.get(eventConversationId)?.state === "stopping") {
-      void finishStoppedTurn(eventConversationId, eventTurnId, event.agentId).catch((err) => rejectStopWaiters(eventTurnId, new Error(String(err))));
+      void finishStoppedTurn(eventConversationId, eventTurnId, event.agentId)
+        .catch((err) => holdStoppedTurn(eventConversationId, eventTurnId, err));
       return;
     }
     // Remote prompts must be handled before the background-dialog guard.
@@ -2956,7 +2959,21 @@ export default function App() {
     stopWaitersRef.current.delete(turnId);
     for (const waiter of waiters) { window.clearTimeout(waiter.timer); waiter.reject(error); }
   });
+  /** 정지된 턴의 마무리가 실패하면 이유를 남기고, 보관된 지시를 다시 반영할 수 있게 한다. */
+  const holdStoppedTurn = useStableCallback((conversationId: string, turnId: string, err: unknown) => {
+    const reason = err instanceof Error ? err.message : String(err);
+    logger.error("[Stop] 정지 마무리 실패", err);
+    conversationTurnGateRef.current.stopFailed(conversationId, turnId, reason);
+    syncControl();
+    rejectStopWaiters(turnId, new Error(`작업은 멈췄지만 대화 기록을 저장하지 못했습니다 (${reason}). 추가 지시는 보관했습니다. ‘지금 반영’을 누르면 다시 시도합니다.`));
+  });
   const finishStoppedTurn = useStableCallback(async (conversationId: string, turnId: string, agentId?: string | null) => {
+    if (!conversationTurnGateRef.current.accepts(conversationId, turnId)) return;
+    endedTurnsRef.current.set(turnId, agentId ?? endedTurnsRef.current.get(turnId) ?? null);
+    // 대화 기록 저장만 잠금 해제의 조건이다. 나머지 정리가 실패해도 대화를 잠근 채 두지 않는다.
+    const bestEffort = async (label: string, work: () => Promise<unknown>) => {
+      try { await work(); } catch (err) { logger.warn(`[Stop] ${label} 실패 turn=${turnId}: ${String(err)}`); }
+    };
     const cached = messageCacheRef.current.get(conversationId);
     for (const message of cached?.values() ?? []) {
       if (message.role === "assistant" && message.streaming) queueMessageSave({ ...message, streaming: false }, conversationId);
@@ -2964,19 +2981,20 @@ export default function App() {
     await flushMessageSaves(conversationId);
     if (typeof agentId === "string" && agentId) {
       sessionIdsRef.current.set(conversationId, agentId);
-      await updateConversationAgentIdFor(conversationId, turnProviderMap.current.get(turnId) ?? "claude", agentId);
+      await bestEffort("세션 저장", () => updateConversationAgentIdFor(conversationId, turnProviderMap.current.get(turnId) ?? "claude", agentId));
     }
     const tw = taskWatchTurnsRef.current.get(turnId);
     if (tw) {
       taskWatchTurnsRef.current.delete(turnId);
-      await invoke("task_watch_release", { file: tw.watchFile, turnId, error: "사용자가 정지함 — 대화 자동 실행 보류" });
+      await bestEffort("작업 감시 해제", () => invoke("task_watch_release", { file: tw.watchFile, turnId, error: "사용자가 정지함 — 대화 자동 실행 보류" }));
     }
-    await finalizeLongTask(turnId, "abandoned", "사용자가 정지했습니다. 자동 재개하지 않습니다.");
+    await bestEffort("작업 기록 마감", () => finalizeLongTask(turnId, "abandoned", "사용자가 정지했습니다. 자동 재개하지 않습니다."));
     if (telegramTurnsRef.current.delete(turnId)) {
       telegramLogRef.current(`STOPPED turn=${turnId}`);
       drainTelegramQueueRef.current();
     }
     scheduleTurnsRef.current.delete(turnId);
+    endedTurnsRef.current.delete(turnId);
     if (!conversationTurnGateRef.current.finish(conversationId, turnId, "stopped")) return;
     turnToConvMap.current.delete(turnId);
     turnProviderMap.current.delete(turnId);
@@ -3004,6 +3022,14 @@ export default function App() {
     const turnId = control.stopping(conversationId);
     syncControl();
     if (!turnId) return;
+    if (endedTurnsRef.current.has(turnId)) {
+      const waiting = new Promise<void>((resolve, reject) => {
+        const waiter = { resolve, reject, timer: 0 };
+        stopWaitersRef.current.set(turnId, [...(stopWaitersRef.current.get(turnId) ?? []), waiter]);
+      });
+      void finishStoppedTurn(conversationId, turnId, endedTurnsRef.current.get(turnId)).catch((err) => holdStoppedTurn(conversationId, turnId, err));
+      return waiting;
+    }
     await new Promise<void>((resolve, reject) => {
       const waiter = { resolve, reject, timer: 0 };
       waiter.timer = window.setTimeout(() => {
@@ -4656,7 +4682,6 @@ export default function App() {
       stopGenerationRef.current.set(run.conversationId, (stopGenerationRef.current.get(run.conversationId) ?? 0) + 1);
       control.pause(run.conversationId);
       control.stopping(run.conversationId);
-      for (const q of control.queues.get(run.conversationId) ?? []) if (q.mode === "steer") control.remove(run.conversationId, q.id);
     }
     syncControl();
     try {
@@ -4674,6 +4699,14 @@ export default function App() {
       recoveringExecutionRef.current = false; setRecoveringExecution(false); syncControl();
     }
   });
+  // 새 CLI 버전 안내: 앱을 켤 때와 그 뒤 매시간 살피되, 실제 조회는 하루 한 번이다. 설치하지 않는다.
+  useEffect(() => {
+    if (!dbReady) return;
+    const check = () => { void checkCliUpdatesIfDue((provider) => invoke<{ current?: string | null; latest: string }>("check_cli_update", { provider })); };
+    const start = window.setTimeout(check, 20_000);
+    const timer = window.setInterval(check, 60 * 60_000);
+    return () => { window.clearTimeout(start); window.clearInterval(timer); };
+  }, [dbReady]);
   const resumeConversationQueue = useStableCallback((id: string) => {
     const control = conversationTurnGateRef.current;
     const next = control.peek(id);
@@ -6579,6 +6612,7 @@ export default function App() {
         onExportConversation={isO2 && activeConversationId ? handleExportActiveConversation : undefined}
         conversationId={activeConversationId ?? "new"}
         isStopping={!!activeConversationId && conversationTurnGateRef.current.runs.get(activeConversationId)?.state === "stopping"}
+        canRetryStop={!!activeConversationId && !!conversationTurnGateRef.current.runs.get(activeConversationId)?.stopError}
         queuedCount={activeConversationId ? conversationTurnGateRef.current.queues.get(activeConversationId)?.length ?? 0 : 0}
         queuePaused={!!activeConversationId && (conversationTurnGateRef.current.paused.has(activeConversationId) || conversationTurnGateRef.current.allPaused)}
         onResumeQueue={() => { if (activeConversationId) resumeConversationQueue(activeConversationId); }}

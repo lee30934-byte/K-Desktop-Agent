@@ -9,6 +9,8 @@ const attachmentDrafts = new Map<string, FileAttachment[]>();
 interface ComposerProps {
   conversationId: string;
   isStopping?: boolean;
+  /** 정지 마무리가 실패·지연된 상태: 보관된 지시를 다시 반영할 수 있다. */
+  canRetryStop?: boolean;
   queuedCount?: number;
   queuePaused?: boolean;
   onResumeQueue?: () => void;
@@ -64,6 +66,7 @@ function generateId(): string {
 function Composer({
   conversationId,
   isStopping = false,
+  canRetryStop = false,
   queuedCount = 0,
   queuePaused = false,
   onResumeQueue,
@@ -487,7 +490,7 @@ function Composer({
               type="button"
               className="queue-chip-flush-now"
               onClick={onFlushQueueNow}
-              disabled={isStopping}
+              disabled={isStopping && !canRetryStop}
               title="현재 실행의 종료를 확인한 뒤 기존 맥락에 추가 지시를 전달합니다"
               aria-label="큐 즉시 전송"
             >

@@ -47,7 +47,7 @@ export class ConversationControl extends ConversationTurnGate {
   stopping(conversationId: string): string | undefined {
     const id = this.owner(conversationId);
     const run = this.runs.get(conversationId);
-    if (id && run) this.runs.set(conversationId, { ...run, state: "stopping", detail: "실제 종료를 확인하고 있습니다", updatedAt: Date.now() });
+    if (id && run) this.runs.set(conversationId, { ...run, state: "stopping", stopError: undefined, detail: "실제 종료를 확인하고 있습니다", updatedAt: Date.now() });
     return id;
   }
   stopFailed(conversationId: string, turnId: string, error: string): void {
